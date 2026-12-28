@@ -126,12 +126,7 @@ function* workspaceFiles(db: Db): Generator<Asset> {
   }
 }
 
-export async function snapshotFiles(
-  db: Db,
-  dataDir: string,
-  backup: string,
-  allowMissing: boolean,
-) {
+export async function snapshotFiles(db: Db, dataDir: string, backup: string, safety: boolean) {
   const root = `${backup}.assets`;
   db.exec(
     "create table memento_backup_asset(name text primary key, state text not null, sha256 text)",
@@ -140,7 +135,7 @@ export async function snapshotFiles(
   const managed: string[] = [];
   // Let the host reply to reads and the worker renew its lease between files.
   // The inventory belongs to the private snapshot. Keep SQL transactions synchronous.
-  const inventory: [string, "missing" | "saved" | "purged", string | null][] = [];
+  const inventory: [string, "missing" | "absent" | "saved" | "purged", string | null][] = [];
   for (const asset of workspaceFiles(db)) {
     if (inventory.length) await setImmediate();
     const path = documentPath(dataDir, asset.name);
@@ -149,12 +144,11 @@ export async function snapshotFiles(
       continue;
     }
     if (!lstatSync(path, { throwIfNoEntry: false })) {
-      // A safety snapshot during restore can itself be missing the files being recovered.
-      if (allowMissing) {
-        inventory.push([asset.name, "missing", null]);
-        continue;
-      }
-      invalid();
+      // A document or transcript deleted outside Memento must not stop the rest from being saved.
+      // A safety snapshot during restore can be missing the very files being recovered, so it never
+      // counts as today's backup (hasAssetInventory).
+      inventory.push([asset.name, safety ? "missing" : "absent", null]);
+      continue;
     }
     const digest = hashFile(path);
     if (asset.expected && asset.expected !== digest) invalid();
@@ -203,7 +197,7 @@ export function hasAssetInventory(db: Db, backup: string): boolean {
   const root = `${backup}.assets`;
   let names: Set<string> | undefined;
   for (const { name, state } of rows) {
-    if (state === "purged") continue;
+    if (state === "purged" || state === "absent") continue;
     if (state !== "saved") return false;
     if (!names) {
       if (!plainFolder(root)) return false;
@@ -248,7 +242,9 @@ export function prepareAssets(db: Db, backup: string, dataDir: string) {
     manifest.delete(asset.name);
     const target = documentPath(dataDir, asset.name);
     if (asset.managed && purged(target)) continue;
-    if (record.state === "missing" && record.sha256 === null) continue; // Incomplete safety snapshot.
+    // Already gone when the backup was made.
+    if ((record.state === "missing" || record.state === "absent") && record.sha256 === null)
+      continue;
     const source = join(`${backup}.assets`, leaf(asset.name));
     if (record.state === "saved") {
       if (!plainFolder(dirname(source))) invalid();

@@ -11,7 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, relative } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { openConnection } from "../src/db/connection.js";
@@ -101,6 +101,23 @@ it("refuses a changed attachment before pruning a good backup", async () => {
   await expect(backupNow(store)).rejects.toMatchObject({ code: "invalid" });
   expect(listBackups(store.dataDir).map((b) => b.path)).toEqual([good.path]);
 });
+it.each(["document", "transcript", "attachment"])(
+  "still backs up everything else, on schedule, when a %s is missing",
+  async (kind) => {
+    const { store, file, doc, transcript } = library();
+    const gone =
+      kind === "attachment" ? file : join(store.dataDir, kind === "document" ? doc : transcript);
+    rmSync(gone);
+    const now = new Date();
+    const backup = await backupIfDue(store, now);
+    expect(backup).not.toBeNull();
+    // The file is still missing: that alone must not make another backup at every check.
+    expect(await backupIfDue(store, new Date(now.getTime() + 1000))).toBeNull();
+    const target = await restoreElsewhere(store, backup as { path: string });
+    for (const path of [file, join(store.dataDir, doc), join(store.dataDir, transcript)])
+      expect(existsSync(join(target.dataDir, relative(store.dataDir, path)))).toBe(path !== gone);
+  },
+);
 it("verifies foreign keys even for daily backups and never prunes after a failed check", async () => {
   const store = freshStore();
   setBackupSettings(store, { keep: 1 });

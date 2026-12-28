@@ -10,7 +10,7 @@ those headings into coloured tags. A tag with no section here makes no release.
 
 ### Changed
 
-- New backups include managed attachments, captured transcripts and project documents. Copy the database and the matching `.db.assets` folder together. Old database-only backups still work. Memento can answer other requests between file copies and checks the new backup before removing older ones.
+- New backups include managed attachments, captured transcripts and project documents. Copy the database and the matching `.db.assets` folder together. Old database-only backups still work. Memento can answer other requests between file copies and checks the new backup before removing older ones. A document, transcript or attachment that is missing from disk is left out, and everything else is still saved.
 - Memento verifies the local search model and tokenizer as it downloads them. Keyword search still works offline.
 - Background checks skip unchanged Codex transcripts and load summary progress faster in large libraries.
 

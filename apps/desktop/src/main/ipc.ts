@@ -7,6 +7,12 @@ const pages = new WeakMap<WebContents, string>();
 function documentUrl(raw: string) {
   const url = new URL(raw);
   url.hash = "";
+  // pathToFileURL writes ~ and [ as %7E and %5B, and Chromium does not. Spell each name one way.
+  if (url.protocol === "file:")
+    url.pathname = url.pathname
+      .split("/")
+      .map((name) => encodeURIComponent(decodeURIComponent(name)))
+      .join("/");
   return url.href;
 }
 export function registerPage(sender: WebContents, url: string) {

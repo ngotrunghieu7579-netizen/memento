@@ -1,3 +1,4 @@
+import { pathToFileURL } from "node:url";
 import type { IpcMainInvokeEvent, WebContents } from "electron";
 import { expect, it, vi } from "vitest";
 import { registerPage, trustedIpc, trustedPage } from "../src/main/ipc";
@@ -47,5 +48,31 @@ it.each(["file:///application/renderer/index.html", "http://localhost:5173/"])(
     expect(invoke(event)).toBe("ok");
     destroyed = true;
     expect(() => invoke(event)).toThrow(/sender/);
+  },
+);
+
+// Chromium leaves some characters as they are that pathToFileURL encodes.
+it.each(["JANEDO~1", "a [b] {c}", "50% đá"])(
+  "trusts its own page in a folder named %s",
+  (folder) => {
+    const url = pathToFileURL(`/apps/${folder}/index.html`).href;
+    const frame = { url: "" };
+    const sender = { isDestroyed: () => false, mainFrame: frame } as unknown as WebContents;
+    registerPage(sender, url);
+    for (const spelled of [
+      url,
+      url.replace("%7E", "~").replaceAll("%5B", "[").replaceAll("%5D", "]"),
+    ]) {
+      frame.url = `${spelled}#recovery`;
+      expect(trustedPage(sender)).toBe(true);
+      for (const other of [
+        `${spelled}?other`,
+        spelled.replace("/index", "%2Findex"),
+        spelled.replace("/index", "/other/index"),
+      ]) {
+        frame.url = other;
+        expect(trustedPage(sender)).toBe(false);
+      }
+    }
   },
 );
