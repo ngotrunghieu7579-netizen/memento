@@ -82,5 +82,7 @@ it.runIf(process.platform === "win32")(
       rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
     }
   },
-  20000,
+  // The installer may wait 25 seconds for processes to close: 5 for each server, then 5 and 10.
+  // Starting PowerShell and listing processes adds about 5, and far more on a busy PC.
+  60_000,
 );
