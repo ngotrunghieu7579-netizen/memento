@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { createSkillSharing } from "../src/skills/share.js";
+import { shortPath } from "./helpers.js";
 
 function sandbox(codexHome = "codex") {
   const root = mkdtempSync(join(tmpdir(), "kepler-sharing-"));
@@ -221,3 +222,29 @@ it("flags two already independent user installations instead of taking ownership
   expect(result.skipped).toEqual(["review"]);
   expect(realpathSync(path(".codex"))).not.toBe(realpathSync(path(".agents")));
 });
+
+it.runIf(process.platform === "win32")(
+  "syncs a home folder spelled with a Windows short name, and stays synced through its link",
+  async (ctx) => {
+    const base = mkdtempSync(join(tmpdir(), "kepler sharing long name-"));
+    roots.push(base);
+    const home = shortPath(base);
+    if (home.toLowerCase() === base.toLowerCase()) ctx.skip("This drive has no short names.");
+    const shared = join(home, ".agents", "skills", "review");
+    const codex = join(home, ".codex", "skills", "review");
+    mkdirSync(shared, { recursive: true });
+    writeFileSync(join(shared, "SKILL.md"), "first");
+    const sharing = createSkillSharing(home, {
+      KEPLER_CLAUDE_HOME: join(home, ".claude"),
+      KEPLER_CODEX_HOME: join(home, ".codex"),
+      KEPLER_AGENTS_HOME: home,
+    });
+    await sharing.request("manual");
+    const status = await sharing.request("sync");
+    expect(status.error).toBeUndefined();
+    expect(status.skills).toMatchObject([{ folder: "review", state: "synced" }]);
+    expect(lstatSync(codex).isSymbolicLink()).toBe(true);
+    // Reads back through the link, whose real path has the long spelling.
+    expect((await sharing.request("sync")).skills).toMatchObject([{ state: "synced" }]);
+  },
+);

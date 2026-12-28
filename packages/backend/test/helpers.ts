@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -93,3 +94,12 @@ export function dropProvenance(db: Db): void {
 
 /** The schema version just before 0014; pair it with dropProvenance when rewinding. */
 export const BEFORE_0014 = 13;
+
+/** The path spelled with Windows 8.3 short names. The same path when the drive has none. */
+export function shortPath(path: string): string {
+  return spawnSync("cmd.exe", ["/d", "/c", `for %I in ("${path}") do @echo %~sI`], {
+    encoding: "utf8",
+    windowsVerbatimArguments: true,
+    windowsHide: true,
+  }).stdout.trim();
+}

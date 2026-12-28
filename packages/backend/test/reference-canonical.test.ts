@@ -13,8 +13,9 @@ import { storage } from "../src/handoffs/attachments.js";
 import { createMcpServer } from "../src/mcp/server.js";
 import { recordReferenceHandler } from "../src/ops-app-only/reference-records.js";
 import { MANAGED_MAX_BYTES } from "../src/references/attachments.js";
+import { canonicalFile, canonicalFolder } from "../src/references/canonical.js";
 import { referenceState } from "../src/references/states.js";
-import { freshStore } from "./helpers.js";
+import { freshStore, shortPath } from "./helpers.js";
 
 /** granted\ is the grant; granted\linked is a junction to the sibling outside\ folder. */
 function junctioned() {
@@ -164,5 +165,34 @@ it.runIf(process.platform === "darwin")(
       expect(pathGranted(grants, "other", `${root}/notes/item`)).toBe(false);
       expect(pathGranted(grants, "shop", `${root}/notes/../outside`)).toBe(false);
     }
+  },
+);
+
+it.runIf(process.platform === "win32")(
+  "accepts Windows short names, but not a junction behind or named by one",
+  (ctx) => {
+    const { granted, through, inside } = junctioned();
+    const folder = join(granted, "a long folder name");
+    mkdirSync(folder);
+    const file = join(folder, "long file name.txt");
+    writeFileSync(file, "x");
+    const junction = join(granted, "a long junction name");
+    symlinkSync(join(granted, "..", "outside"), junction, "junction");
+
+    const short = shortPath(file);
+    if (short.toLowerCase() === file.toLowerCase()) ctx.skip("This drive has no short names.");
+    expect(short).toMatch(/~\d/);
+    expect(canonicalFile(short)).toBe(true);
+    expect(canonicalFolder(short)).toBe(true);
+    expect(canonicalFile(join(shortPath(folder), "..", "notes.txt"))).toBe(true);
+
+    expect(canonicalFile(join(shortPath(granted), "linked", "secret.txt"))).toBe(false);
+    expect(canonicalFolder(join(shortPath(granted), "linked", "secret.txt"))).toBe(false);
+    const named = shortPath(junction);
+    expect(named).toMatch(/~\d/);
+    expect(canonicalFile(named)).toBe(false);
+    expect(canonicalFile(join(named, "secret.txt"))).toBe(false);
+    expect(canonicalFile(through)).toBe(false);
+    expect(canonicalFile(inside)).toBe(true);
   },
 );

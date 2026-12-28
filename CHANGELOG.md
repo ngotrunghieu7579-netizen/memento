@@ -22,6 +22,7 @@ those headings into coloured tags. A tag with no section here makes no release.
 - Skill Sync avoids installing duplicate copies into Codex’s shared and personal folders. Existing independent copies stay in place for review. Disconnecting Claude Code preserves unrelated files in the local plugin folder.
 - Gemini CLI can connect without a blocked Electron setting. Install Node.js 24 and reconnect Gemini CLI after upgrading. Memento leaves your existing Gemini settings in place if it cannot find Node.
 - On Windows, the installer limits its process checks to Memento or Kepler running from the installation folder. A connection check now verifies the MCP response before reporting success.
+- On Windows, backups, attachments and Skill Sync work when a folder path uses a short name such as `C:\Users\JANEDO~1`. Memento no longer mistakes it for a link.
 - Memento handles broken agent requests without echoing private input, masks common credentials in logs and refuses unsafe links in managed data. AI work pauses when the saved provider choice is invalid.
 - On Mac, pressing Arrow Down quickly in search keeps focus on the result. A delayed Settings navigation no longer takes focus back from the search field. Keyboard focus is clearer in search and high contrast. Dragging a pane remembers where you released the pointer. Scrolling a long note keeps the reading panel controls within reach.
 - Session titles now skip pasted attachment details and use the actual request. Memento recovers older clipboard titles from saved transcripts when possible.
