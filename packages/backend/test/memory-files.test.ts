@@ -20,7 +20,11 @@ import { MANAGED_MAX_BYTES } from "../src/references/attachments.js";
 import type { Caller } from "../src/types.js";
 import { freshDataDir, freshStore, saved } from "./helpers.js";
 
-const check = (store: Store) => checkFilesHandler(store, {}, undefined as never);
+const check = (store: Store) => {
+  // Times are whole milliseconds, and a change counts only when it is later than the last save.
+  for (const now = Date.now(); Date.now() <= now; );
+  return checkFilesHandler(store, {}, undefined as never);
+};
 const file = (store: Store, id: string) => memoryTrace(store, "user", { id }).files?.[0];
 
 async function setup(content = "price in dollars") {
