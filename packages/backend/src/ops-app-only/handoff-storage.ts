@@ -7,7 +7,7 @@ import { type Store, writeTx } from "../db/open.js";
 import { storage } from "../handoffs/attachments.js";
 import { invalid, missing } from "../handoffs/core.js";
 import { backupAssetRoots, backupsDir, listBackups } from "./backup.js";
-import { purgeBackupAsset } from "./backup-assets.js";
+import { DAMAGED, purgeBackupAsset } from "./backup-assets.js";
 
 export type Retained = {
   id: string;
@@ -68,6 +68,12 @@ export function retained(store: Store): Retained[] {
     (e) => !e.current && z.uuid().safeParse(e.id).success && existsSync(join(root, e.id)),
   );
 }
+/** The bytes, and any damaged copy a restore kept beside them. */
+function removeBytes(root: string, id: string) {
+  rmSync(join(root, id), { force: true });
+  for (const name of readdirSync(root))
+    if (name.startsWith(`${id}${DAMAGED}`)) rmSync(join(root, name), { force: true });
+}
 export function purge(store: Store, id: string) {
   const key = z.uuid().parse(id);
   const root = storage(store.dataDir);
@@ -85,7 +91,7 @@ export function purge(store: Store, id: string) {
     const marker = join(root, `${key}.purged`);
     if (!existsSync(marker)) writeFileSync(marker, "purged", { flag: "wx", flush: true });
     for (const assets of backupAssetRoots(store.dataDir)) purgeBackupAsset(assets, key);
-    rmSync(join(root, key), { force: true });
+    removeBytes(root, key);
     return { id: key };
   });
 }
@@ -107,7 +113,7 @@ export function reclaim(store: Store) {
       if (store.db.prepare("select 1 from handoff_attachment where attachment_id=?").get(e.id))
         continue;
       if (memoryReferences(store, e.id)) continue;
-      rmSync(join(root, e.id), { force: true });
+      removeBytes(root, e.id);
       store.db.prepare("delete from attachment where id=?").run(e.id);
     }
   });

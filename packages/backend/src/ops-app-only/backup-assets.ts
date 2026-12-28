@@ -15,6 +15,7 @@ import {
   openSync,
   readdirSync,
   readSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -89,21 +90,27 @@ function duplicate(source: string, target: string, expected: string) {
   if (hashFile(target, true) !== expected) invalid();
 }
 
-type Asset = { name: string; expected?: string | null; managed?: boolean };
+/** `label` names the file for the user. */
+type Asset = { name: string; label: string; expected?: string | null; managed?: boolean };
 const leaf = (name: string) => createHash("sha256").update(name).digest("hex");
 
 // Keep an allowlist derived from the snapshot itself. Never follow source_path,
 // external file references, project checkout paths, credentials or grants.
 function* workspaceFiles(db: Db): Generator<Asset> {
   for (const row of db
-    .prepare("select id,sha256 from attachment where kind='managed'")
-    .all() as Array<{ id: string; sha256: string | null }>) {
+    .prepare("select id,filename,sha256 from attachment where kind='managed'")
+    .all() as Array<{ id: string; filename: string; sha256: string | null }>) {
     if (!z.uuid().safeParse(row.id).success) invalid();
-    yield { name: `attachments/${row.id}`, expected: row.sha256, managed: true };
+    yield {
+      name: `attachments/${row.id}`,
+      label: row.filename,
+      expected: row.sha256,
+      managed: true,
+    };
   }
   for (const row of db
-    .prepare("select id,transcript_path from session where transcript_path is not null")
-    .all() as Array<{ id: string; transcript_path: string }>) {
+    .prepare("select id,title,transcript_path from session where transcript_path is not null")
+    .all() as Array<{ id: string; title: string; transcript_path: string }>) {
     const name = `transcripts/${row.id}.jsonl`;
     if (
       !isValidSessionId(row.id) ||
@@ -111,47 +118,69 @@ function* workspaceFiles(db: Db): Generator<Asset> {
       row.transcript_path.replaceAll("\\", "/") !== name
     )
       invalid();
-    yield { name };
+    yield { name, label: `Transcript of ${row.title}` };
   }
   for (const row of db
-    .prepare(`select p.slug,case when d.recycled then d.recycled_path else d.path end as path
+    .prepare(`select p.slug,p.name,case when d.recycled then d.recycled_path else d.path end as path
     from document d join project p on p.id=d.project_id`)
-    .all() as Array<{ slug: string; path: string | null }>) {
+    .all() as Array<{ slug: string; name: string; path: string | null }>) {
     if (!row.path) continue;
     if (!row.slug || /[\\/]/.test(row.slug) || docRelPath(row.slug, { folder: true }) !== row.slug)
       invalid();
     const rel = row.path.replace(/^\.recycle\//, "");
     if (docRelPath(rel) !== rel) invalid();
-    yield { name: `projects/${row.slug}/${row.path}` };
+    yield { name: `projects/${row.slug}/${row.path}`, label: `${row.name}/${rel}` };
   }
 }
 
-export async function snapshotFiles(db: Db, dataDir: string, backup: string, safety: boolean) {
+// The file itself is gone, damaged, linked or not readable. A full disk, a busy
+// file or a bad database row is something else, and still stops the backup.
+function unusable(error: unknown) {
+  return (
+    error instanceof KeplerError ||
+    ["ENOENT", "ENOTDIR", "EACCES", "EPERM"].includes(String((error as NodeJS.ErrnoException).code))
+  );
+}
+
+/**
+ * Copies the workspace files beside the snapshot. A file that can't be used is recorded and left
+ * out: one deleted document must never stop every backup. `safety`: the snapshot before a restore,
+ * which doesn't count as the daily backup when files are missing from it.
+ */
+export async function snapshotFiles(
+  db: Db,
+  dataDir: string,
+  backup: string,
+  safety: boolean,
+): Promise<{ unavailable: string[]; checkPurges?: () => void }> {
   const root = `${backup}.assets`;
   db.exec(
     "create table memento_backup_asset(name text primary key, state text not null, sha256 text)",
   );
   const add = db.prepare("insert into memento_backup_asset values(?,?,?)");
   const managed: string[] = [];
+  const unavailable: string[] = [];
   // Let the host reply to reads and the worker renew its lease between files.
   // The inventory belongs to the private snapshot. Keep SQL transactions synchronous.
-  const inventory: [string, "missing" | "absent" | "saved" | "purged", string | null][] = [];
+  const inventory: [string, "missing" | "unavailable" | "saved" | "purged", string | null][] = [];
   for (const asset of workspaceFiles(db)) {
     if (inventory.length) await setImmediate();
-    const path = documentPath(dataDir, asset.name);
-    if (asset.managed && purged(path)) {
-      inventory.push([asset.name, "purged", null]);
+    let path: string;
+    let digest: string;
+    try {
+      path = documentPath(dataDir, asset.name);
+      if (asset.managed && purged(path)) {
+        inventory.push([asset.name, "purged", null]);
+        continue;
+      }
+      digest = hashFile(path);
+      if (asset.expected && asset.expected !== digest) invalid();
+    } catch (error) {
+      if (!unusable(error)) throw error;
+      inventory.push([asset.name, safety ? "missing" : "unavailable", null]);
+      unavailable.push(asset.label);
       continue;
     }
-    if (!lstatSync(path, { throwIfNoEntry: false })) {
-      // A document or transcript deleted outside Memento must not stop the rest from being saved.
-      // A safety snapshot during restore can be missing the very files being recovered, so it never
-      // counts as today's backup (hasAssetInventory).
-      inventory.push([asset.name, safety ? "missing" : "absent", null]);
-      continue;
-    }
-    const digest = hashFile(path);
-    if (asset.expected && asset.expected !== digest) invalid();
     if (!existsSync(root)) mkdirSync(root, { mode: 0o700 });
     if (!plainFolder(root)) invalid();
     duplicate(path, join(root, leaf(asset.name)), digest);
@@ -161,12 +190,17 @@ export async function snapshotFiles(db: Db, dataDir: string, backup: string, saf
   db.transaction(() => {
     for (const row of inventory) add.run(...row);
   })();
-  if (!managed.length) return undefined;
-  return () => {
-    for (const path of managed) if (existsSync(`${path}.purged`)) invalid();
+  if (!managed.length) return { unavailable };
+  return {
+    unavailable,
+    checkPurges: () => {
+      for (const path of managed) if (existsSync(`${path}.purged`)) invalid();
+    },
   };
 }
 
+/** `attachments/<id>.damaged-<uuid>`: what a restore replaced. A purge removes it too. */
+export const DAMAGED = ".damaged-";
 const purgeDigest = leaf("purged");
 function purged(path: string) {
   const marker = `${path}.purged`;
@@ -187,6 +221,14 @@ export function purgeBackupAsset(root: string, id: string) {
   rmSync(path);
 }
 
+/** Whether a backup holds every file its library had, so none was left out as unavailable. */
+export function isWhole(db: Db, backup: string): boolean {
+  return (
+    !db.prepare("select 1 from memento_backup_asset where state='unavailable'").get() &&
+    hasAssetInventory(db, backup)
+  );
+}
+
 // Workers check on each lease. Compare the inventory with a single directory
 // listing here. Publication and restore are the points that hash all file bytes.
 export function hasAssetInventory(db: Db, backup: string): boolean {
@@ -197,7 +239,8 @@ export function hasAssetInventory(db: Db, backup: string): boolean {
   const root = `${backup}.assets`;
   let names: Set<string> | undefined;
   for (const { name, state } of rows) {
-    if (state === "purged" || state === "absent") continue;
+    // A file that was already unavailable is no reason to back up again within the day.
+    if (state === "purged" || state === "unavailable") continue;
     if (state !== "saved") return false;
     if (!names) {
       if (!plainFolder(root)) return false;
@@ -235,15 +278,21 @@ export function prepareAssets(db: Db, backup: string, dataDir: string) {
   }[];
   const manifest = new Map(rows.map((row) => [row.name, row]));
   if (manifest.size !== rows.length) invalid();
-  const files: { source: string | null; name: string; digest: string; managed: boolean }[] = [];
+  const files: {
+    source: string | null;
+    name: string;
+    digest: string;
+    managed: boolean;
+    damaged?: true;
+  }[] = [];
   for (const asset of workspaceFiles(db)) {
     const record = manifest.get(asset.name);
     if (!record) invalid();
     manifest.delete(asset.name);
     const target = documentPath(dataDir, asset.name);
     if (asset.managed && purged(target)) continue;
-    // Already gone when the backup was made.
-    if ((record.state === "missing" || record.state === "absent") && record.sha256 === null)
+    // It was already gone when the backup was made.
+    if ((record.state === "missing" || record.state === "unavailable") && record.sha256 === null)
       continue;
     const source = join(`${backup}.assets`, leaf(asset.name));
     if (record.state === "saved") {
@@ -267,7 +316,9 @@ export function prepareAssets(db: Db, backup: string, dataDir: string) {
     if (lstatSync(target, { throwIfNoEntry: false })) {
       if (!plainFile(target)) invalid();
       // A newer document or session copy stays intact. The original remains in the backup.
-      if (asset.managed && hashFile(target) !== digest) invalid();
+      if (!asset.managed || hashFile(target) === digest) continue;
+      // An attachment never changes once stored, so these bytes are damage: replace them.
+      files.push({ source, name: asset.name, digest, managed: true, damaged: true });
       continue;
     }
     files.push({ source, name: asset.name, digest, managed: !!asset.managed });
@@ -276,6 +327,7 @@ export function prepareAssets(db: Db, backup: string, dataDir: string) {
   db.exec("drop table memento_backup_asset");
   return () => {
     const created: { path: string; digest: string }[] = [];
+    const aside: { path: string; kept: string }[] = [];
     const undo = () => {
       for (const { path, digest } of created) {
         try {
@@ -284,9 +336,16 @@ export function prepareAssets(db: Db, backup: string, dataDir: string) {
           /* Never remove another writer's change. */
         }
       }
+      for (const { path, kept } of aside) {
+        try {
+          if (!lstatSync(path, { throwIfNoEntry: false })) renameSync(kept, path);
+        } catch {
+          /* The damaged copy stays beside it. */
+        }
+      }
     };
     try {
-      for (const { source, name, digest, managed } of files) {
+      for (const { source, name, digest, managed, damaged } of files) {
         const target = documentPath(dataDir, name);
         if (source && !plainFile(source)) invalid();
         if (managed && purged(target)) continue;
@@ -295,6 +354,12 @@ export function prepareAssets(db: Db, backup: string, dataDir: string) {
         try {
           if (source) duplicate(source, tmp, digest);
           else writeFileSync(tmp, "purged", { flag: "wx", flush: true, mode: 0o600 });
+          if (damaged) {
+            // Kept, not deleted: it may be all that is left of something the user wants.
+            const kept = `${target}${DAMAGED}${randomUUID()}`;
+            renameSync(target, kept);
+            aside.push({ path: target, kept });
+          }
           // Atomic no-overwrite publication, even for an edit racing the restore.
           linkSync(tmp, target);
           created.push({ path: target, digest });

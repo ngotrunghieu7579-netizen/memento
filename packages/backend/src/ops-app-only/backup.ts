@@ -38,6 +38,7 @@ import { KeplerError } from "../errors.js";
 import { plainError } from "../plain-errors.js";
 import {
   hasAssetInventory,
+  isWhole,
   plainFile,
   plainFolder,
   prepareAssets,
@@ -187,10 +188,28 @@ function copySnapshot(
     throw new KeplerError("conflict", "The backup changed during restore. Try again.");
 }
 
-/** Never let clock skew or equal timestamps discard the snapshot just verified. */
-function pruneBackups(dataDir: string, keep: number, published: string): void {
+function wholeBackup(path: string): boolean {
+  try {
+    const copy = openConnection(path, { readonly: true });
+    try {
+      return isWhole(copy, path);
+    } finally {
+      copy.close();
+    }
+  } catch {
+    return false; // Database only, or unreadable.
+  }
+}
+
+/**
+ * Never let clock skew or equal timestamps discard the snapshot just verified. When that snapshot
+ * had to leave files out (`whole` false), the newest backup that has them all stays as well.
+ */
+function pruneBackups(dataDir: string, keep: number, published: string, whole: boolean): void {
   const others = listBackups(dataDir).filter((b) => b.path !== published);
+  const spared = whole ? undefined : others.find((b) => wholeBackup(b.path))?.path;
   for (const b of others.slice(Math.max(0, keep - 1))) {
+    if (b.path === spared) continue;
     if (pendingJournal(b.path)) continue;
     removeFile(b.path);
     if (!existsSync(b.path)) removeAssets(b.path);
@@ -230,11 +249,12 @@ function expireClaims(db: Store["db"]) {
  * the newest `config.backups.keep` (default 7). The database is one file (no -wal), plus verified managed assets,
  * written under a temporary name first so a half-written file is never listed or restored.
  * The backup API copies between turns of the event loop, so this is async.
+ * `unavailable` names the workspace files that were gone, damaged or unreadable, and so left out.
  */
 export async function backupNow(
   store: Store,
   options: BackupOptions = {},
-): Promise<{ path: string }> {
+): Promise<{ path: string; unavailable: string[] }> {
   const now = options.now ?? new Date();
   const dir = backupsDir(store.dataDir);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -243,6 +263,7 @@ export async function backupNow(
   assertWritable(store);
   const path = freshPath(dir, now);
   const partial = `${path}.partial`;
+  let unavailable: string[] = [];
   try {
     const done = await store.db.backup(partial);
     if (done.totalPages === 0 || done.remainingPages !== 0)
@@ -254,7 +275,12 @@ export async function backupNow(
       copy.pragma("journal_mode = delete");
       if (schemaVersion(copy) !== SCHEMA_VERSION)
         throw new KeplerError("conflict", "The library changed. Restart Memento.");
-      checkPurges = await snapshotFiles(copy, store.dataDir, partial, !!options.safety);
+      ({ checkPurges, unavailable } = await snapshotFiles(
+        copy,
+        store.dataDir,
+        partial,
+        !!options.safety,
+      ));
       // A restored snapshot must never revive possession of an old claim.
       expireClaims(copy);
     } finally {
@@ -283,7 +309,7 @@ export async function backupNow(
       }
       rmSync(partial);
       if (!plainFile(path)) throw new KeplerError("conflict", "Backup interrupted. Try again.");
-      if (keep !== undefined) pruneBackups(store.dataDir, keep, path);
+      if (keep !== undefined) pruneBackups(store.dataDir, keep, path, !unavailable.length);
     };
     if (checkPurges || keep !== undefined) writeTx(store, publish);
     else publish();
@@ -298,7 +324,7 @@ export async function backupNow(
     } catch {
       /* Incomplete retention information. Retry on the next backup. */
     }
-  return { path };
+  return { path, unavailable };
 }
 
 /**
@@ -308,7 +334,7 @@ export async function backupNow(
 export async function backupIfDue(
   store: Store,
   now: Date = new Date(),
-): Promise<{ path: string } | null> {
+): Promise<{ path: string; unavailable: string[] } | null> {
   if (!readConfig(store.dataDir).backups.daily) return null;
   const newest = listBackups(store.dataDir)[0];
   const age = newest ? now.getTime() - Date.parse(newest.time) : Infinity;

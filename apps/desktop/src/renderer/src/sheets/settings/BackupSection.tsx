@@ -30,6 +30,14 @@ import { BACKUP_COPY } from "./settings-copy";
 const megabytes = (bytes: number) =>
   `${(bytes / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 1 })} MB`;
 
+/** Names up to three files the backup had to leave out, so the user can put them back. */
+function backedUp(unavailable: string[]) {
+  if (!unavailable.length) return BACKUP_COPY.backedUp;
+  const rest = unavailable.length - 3;
+  const names = unavailable.slice(0, 3).join(", ") + (rest > 0 ? ` and ${rest} more` : "");
+  return `${BACKUP_COPY.backedUpWithout} ${names}.`;
+}
+
 /** How many to keep: typed, then saved when the field is left or Enter is pressed. */
 function KeepField({
   keep,
@@ -216,7 +224,7 @@ export function BackupSection() {
         </SettingRow>
       </Rows>
       <ErrorText error={setSettings.error} />
-      <Result>{backupNow.data ? BACKUP_COPY.backedUp : ""}</Result>
+      <Result>{backupNow.data ? backedUp(backupNow.data.unavailable) : ""}</Result>
       <ErrorText error={backupNow.error} stillRunning={BACKUP_COPY.backupStillRunning} />
 
       <h3 className={styles.subheading}>Backups</h3>

@@ -125,6 +125,7 @@ export const BACKUP_COPY = {
   dailyHint: "Memento creates one backup each day.",
   keepHint: "When a new backup exceeds this limit, Memento removes the oldest one.",
   backedUp: "Backed up.",
+  backedUpWithout: "Backed up, without these missing or damaged files:",
   backupStillRunning:
     "This backup may still be running. When it's done, it shows in the list below.",
   none: "No backups yet.",

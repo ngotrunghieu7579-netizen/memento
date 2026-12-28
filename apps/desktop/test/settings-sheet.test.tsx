@@ -102,7 +102,7 @@ function serve() {
     backupNow: () => {
       const made = backup("kepler-20261204-101500-000.db", "2026-12-04T10:15:00.000Z");
       backups = [made, ...backups];
-      return { path: made.path };
+      return { path: made.path, unavailable: ["Archive/plans/ship.md"] };
     },
     restoreBackup: () => ({ safetyBackup: `${BACKUPS}\\kepler-20261204-101600-000.db` }),
     outboundLog: () => [
@@ -489,6 +489,10 @@ describe("Backup", () => {
     await user.click(within(backups).getByRole("button", { name: "Back up now" }));
     await waitFor(() => expect(list()).toHaveLength(2));
     expect(called("backupNow")).toHaveLength(1);
+    // The files it had to leave out are named.
+    expect(backups.textContent).toContain(
+      "Backed up, without these missing or damaged files: Archive/plans/ship.md.",
+    );
 
     // Restore asks first; Cancel restores nothing.
     const restoreButtons = within(backups).getAllByRole("button", { name: /^Restore/ });
@@ -686,7 +690,7 @@ describe("Backup while a long call runs (fix round 1)", () => {
   });
 
   it("Back up now stays disabled and says it is working until the host answers", async () => {
-    const answer = deferred<{ path: string }>();
+    const answer = deferred<{ path: string; unavailable: string[] }>();
     host.handlers.backupNow = () => answer.promise;
     const user = userEvent.setup();
     renderSheet();
@@ -696,7 +700,9 @@ describe("Backup while a long call runs (fix round 1)", () => {
     expect(working.getAttribute("aria-disabled")).toBe("true");
     await user.click(working);
     expect(called("backupNow")).toHaveLength(1);
-    await act(async () => answer.resolve({ path: `${BACKUPS}\\kepler-20261204-130000-000.db` }));
+    await act(async () =>
+      answer.resolve({ path: `${BACKUPS}\\kepler-20261204-130000-000.db`, unavailable: [] }),
+    );
     expect(await within(backups).findByText("Backed up.")).toBeTruthy();
   });
 });

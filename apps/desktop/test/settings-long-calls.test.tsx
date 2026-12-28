@@ -131,7 +131,7 @@ describe("work in flight survives leaving a Settings page (G-18)", () => {
   });
 
   it("Export and Back up now keep their state too", async () => {
-    const backup = held<{ path: string }>();
+    const backup = held<{ path: string; unavailable: string[] }>();
     host.handlers.backupNow = backup.handler;
     const first = show(<BackupSection />);
     await userEvent.click(await screen.findByRole("button", { name: "Back up now" }));
@@ -141,7 +141,9 @@ describe("work in flight survives leaving a Settings page (G-18)", () => {
     expect(
       (await screen.findByRole("button", { name: "Backing up…" })).getAttribute("aria-disabled"),
     ).toBe("true");
-    await act(async () => backup.answer({ path: String.raw`C:\data\backups\kepler-1.db` }));
+    await act(async () =>
+      backup.answer({ path: String.raw`C:\data\backups\kepler-1.db`, unavailable: [] }),
+    );
     expect(await screen.findByText("Backed up.")).toBeTruthy();
   });
 });

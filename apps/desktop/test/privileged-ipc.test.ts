@@ -76,3 +76,22 @@ it.each(["JANEDO~1", "a [b] {c}", "50% đá"])(
     }
   },
 );
+
+it.each([
+  ["file:///C:/Users/JANEDO%7E1/index.html", "file:///C:/Users/JANEDO~1/index.html"],
+  ["file:///apps/a%5B1%5D/index.html", "file:///apps/a[1]/index.html"],
+])("trusts its own page when Node and Chromium spell %s differently", (registered, loaded) => {
+  const frame = { url: loaded };
+  const sender = { isDestroyed: () => false, mainFrame: frame } as unknown as WebContents;
+  registerPage(sender, registered);
+  expect(trustedPage(sender)).toBe(true);
+  for (const other of [
+    loaded.replace("index.html", "other.html"),
+    loaded.replace("/index.html", "%2Findex.html"),
+    loaded.replace("index.html", "index.html?x"),
+    loaded.replace("file:///", "file://server/"),
+  ]) {
+    frame.url = other;
+    expect(trustedPage(sender)).toBe(false);
+  }
+});

@@ -11,7 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { basename, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expect, it } from "vitest";
 import { openConnection } from "../src/db/connection.js";
@@ -93,13 +93,75 @@ it("rejects damaged backup assets before touching the live library", async () =>
   await expect(restoreBackup(store, { path })).rejects.toMatchObject({ code: "invalid" });
   expect(store.db.prepare("select title from memory").pluck().get()).toBe("new");
 });
-it("refuses a changed attachment before pruning a good backup", async () => {
+it("keeps the last complete backup while a changed attachment can't be backed up", async () => {
   const { store, file } = library();
   setBackupSettings(store, { keep: 1 });
+  await backupNow(store, { now: new Date("2026-01-01") });
+  const good = await backupNow(store, { now: new Date("2026-01-02") });
+  expect(good.unavailable).toEqual([]);
+  writeFileSync(file, "tampered");
+  const paths = () => listBackups(store.dataDir).map((b) => b.path);
+  for (const day of ["2026-01-03", "2026-01-04"]) {
+    const next = await backupNow(store, { now: new Date(day) });
+    expect(next.unavailable).toEqual(["notes.txt"]);
+    expect(paths()).toEqual([next.path, good.path]);
+  }
+  // Whole again: the usual limit applies.
+  writeFileSync(file, "evidence");
+  const whole = await backupNow(store, { now: new Date("2026-01-05") });
+  expect(paths()).toEqual([whole.path]);
+});
+it("backs up everything else when files are gone, once a day, and restores that backup", async () => {
+  const { store, doc, transcript, id } = library();
+  rmSync(join(store.dataDir, doc));
+  rmSync(join(store.dataDir, transcript));
+  const now = new Date();
+  const backup = await backupIfDue(store, now);
+  expect(backup?.unavailable).toEqual(["Transcript of Demo", "Archive/plans/ship.md"]);
+  // An incomplete backup still covers today: hourly checks must not push out the older ones.
+  expect(await backupIfDue(store, new Date(now.getTime() + 3_600_000))).toBeNull();
+  const target = await restoreElsewhere(store, backup as { path: string });
+  expect(readFileSync(join(target.dataDir, "attachments", id), "utf8")).toBe("evidence");
+  expect(existsSync(join(target.dataDir, doc))).toBe(false);
+});
+it("never follows a link in place of a workspace file", async () => {
+  const { store, doc } = library();
+  const outside = join(freshDataDir(), "private.md");
+  writeFileSync(outside, "private");
+  rmSync(join(store.dataDir, doc));
+  linkSync(outside, join(store.dataDir, doc));
+  const { path, unavailable } = await backupNow(store);
+  expect(unavailable).toEqual(["Archive/plans/ship.md"]);
+  for (const name of readdirSync(`${path}.assets`))
+    expect(readFileSync(join(`${path}.assets`, name), "utf8")).not.toBe("private");
+});
+it("restores the good copy of a damaged attachment and keeps the damaged one until it is purged", async () => {
+  const { store, file, id } = library();
   const good = await backupNow(store);
   writeFileSync(file, "tampered");
-  await expect(backupNow(store)).rejects.toMatchObject({ code: "invalid" });
-  expect(listBackups(store.dataDir).map((b) => b.path)).toEqual([good.path]);
+  await restoreBackup(store, good);
+  expect(readFileSync(file, "utf8")).toBe("evidence");
+  const kept = () => readdirSync(dirname(file)).filter((f) => f.startsWith(`${id}.damaged-`));
+  expect(kept().map((f) => readFileSync(join(dirname(file), f), "utf8"))).toEqual(["tampered"]);
+  store.db.prepare("delete from link where to_id=?").run(id);
+  purge(store, id);
+  expect(kept()).toEqual([]);
+});
+it("puts a damaged attachment back when the restore is cancelled", async () => {
+  const { store, file, id } = library();
+  const good = await backupNow(store);
+  writeFileSync(file, "tampered");
+  const holder = openStore({ dataDir: store.dataDir });
+  try {
+    holder.db.exec("begin immediate");
+    // Refused at the final database copy, after the files are in place.
+    await expect(restoreBackup(store, good)).rejects.toThrow(/in use by another process/);
+  } finally {
+    holder.db.exec("rollback");
+    holder.close();
+  }
+  expect(readFileSync(file, "utf8")).toBe("tampered");
+  expect(readdirSync(dirname(file)).filter((f) => f.includes(id))).toEqual([id]);
 });
 it.each(["document", "transcript", "attachment"])(
   "still backs up everything else, on schedule, when a %s is missing",
