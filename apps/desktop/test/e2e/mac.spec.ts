@@ -26,6 +26,16 @@ test("the sidebar lets the desktop through, and the content stays solid", async 
   app = await _electron.launch({ executablePath: ELECTRON, args: [APP_DIR], env: box.env });
   const page = await app.firstWindow();
   await expect(page.getByRole("heading", { name: "All projects", level: 1 })).toBeVisible();
+  // Set both preferences: hosted Macs have Reduce Transparency on, which makes the sidebar solid.
+  const session = await page.context().newCDPSession(page);
+  const prefer = (transparency: string, contrast: string) =>
+    session.send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-reduced-transparency", value: transparency },
+        { name: "prefers-contrast", value: contrast },
+      ],
+    });
+  await prefer("no-preference", "no-preference");
   // The nearest colour behind an element.
   const behind = (selector: string) =>
     page.evaluate((s) => {
@@ -66,11 +76,14 @@ test("the sidebar lets the desktop through, and the content stays solid", async 
   });
   expect(layout).toEqual([0, 0, 0, 0, 0, 0, 0]);
   expect(await behind("h1")).toBe("rgb(24, 24, 24)");
-  const session = await page.context().newCDPSession(page);
-  for (const feature of ["prefers-reduced-transparency", "prefers-contrast"]) {
-    const value = feature === "prefers-contrast" ? "more" : "reduce";
-    await session.send("Emulation.setEmulatedMedia", { features: [{ name: feature, value }] });
-    expect(await behind('nav[aria-label="Main"]'), feature).toBe("rgb(6, 6, 6)");
+  for (const [transparency, contrast] of [
+    ["reduce", "no-preference"],
+    ["no-preference", "more"],
+  ] as const) {
+    await prefer(transparency, contrast);
+    expect(await behind('nav[aria-label="Main"]'), `${transparency} ${contrast}`).toBe(
+      "rgb(6, 6, 6)",
+    );
   }
   // The Swift module loaded and attached: a failure would be written here.
   const log = readFileSync(join(box.dataDir, "logs", "app.log"), "utf8");
