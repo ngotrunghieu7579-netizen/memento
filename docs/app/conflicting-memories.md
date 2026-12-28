@@ -12,6 +12,8 @@ Memento keeps both and **makes the disagreement visible**. The user decides genu
 
 ## AI suggestions
 
+The [retrieval and maintenance evaluation](../evaluation/stabilization.md) separates candidate recall from verdicts and automatic actions. Passage search and passage-based maintenance remain off by default.
+
 Choose **Settings → AI → Library maintenance**. Local uses no provider for library checks. AI-assisted sends candidate memories to the selected provider and leaves corrections for review. Autonomous can additionally retire an exact duplicate or an explicit version transition using a reversible replacement link. Both require matching titles, unpinned facts in the same scope, no user edits, no competing reviews and a complete evaluation. Other changes remain suggestions. Changing provider removes the grant. Sorting has its own switch within the AI modes. Session summaries are separately controlled.
 
 Open **Library review → Preview** to inspect suggestions locally, even after turning checks off. **Back up and track** makes a database backup, checks it and records the existing comparisons. Select up to five older notes in a related group after reading their full text. Select only notes the current one fully replaces. You can undo these replacements in Activity while both records and the link are unchanged. If a replacement hides another comparison, review its evidence separately. A hidden or stale row alone does not count as a fix.

@@ -30,14 +30,16 @@ type State = Exclude<keyof SummaryCoverage, "total">;
  * The state of every finished, unarchived session, in one query. "empty" also covers a transcript
  * with no text, and a summary the user deleted forever: neither is to be written again unasked.
  * A summary with summarized_bytes = 0 was written by an agent or the user, and is kept.
+ * Give the JSON job key the same text affinity as session.id so SQLite can index the
+ * grouped result. Capture only needs a membership test, not a row per job.
  */
 const STATES = `
 with summary_job as (
-  select json_extract(payload, '$.sessionId') as sid, max(id) as latest,
+  select cast(json_extract(payload, '$.sessionId') as text) as sid, max(id) as latest,
     max(status in ('queued', 'running')) as pending
   from job where kind = 'summarize_session' group by sid
 ), capture_job as (
-  select distinct json_extract(payload, '$.sessionId') as sid
+  select cast(json_extract(payload, '$.sessionId') as text) as sid
   from job where kind = 'capture_session' and status in ('queued', 'running')
     -- Not one put off for a file that may never come: that session is shown as empty.
     and run_after <= strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
@@ -54,14 +56,13 @@ select s.id, s.cwd, s.summary_memory_id is null as unsummarized,
       and (s.transcript_bytes <= s.summarized_bytes or s.summarized_bytes = 0) then 'summarized'
     when s.summary_memory_id is not null then 'missing'
     when s.transcript_path is null then
-      case when c.sid is null then 'empty' else 'waiting' end
+      case when s.id in (select sid from capture_job) then 'waiting' else 'empty' end
     when s.transcript_bytes <= s.summarized_bytes then 'empty'
     else 'missing'
   end as state
 from session s
 left join summary_job sj on sj.sid = s.id
 left join job j on j.id = sj.latest
-left join capture_job c on c.sid = s.id
 where s.ended_at is not null and s.archived = 0`;
 
 interface Row {

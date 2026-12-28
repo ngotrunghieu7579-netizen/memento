@@ -334,3 +334,59 @@ describe("registerTools error and output handling", () => {
     expect(text(r)).toBe("done");
   });
 });
+
+it("never treats inherited properties as agent identities", () => {
+  for (const name of ["constructor", "toString", "__proto__"])
+    expect(callerFor(name, { KEPLER_CLIENT: "codex" })).toBe("codex");
+});
+it("keeps client supplied metadata from creating extra diagnostic lines or exposing credentials", async () => {
+  const store = openStore({ dataDir: freshDataDir() });
+  const client = await connect(store, "client\n2026-01-01T10:00:00Z Bearer test-secret");
+  try {
+    const log = readFileSync(join(store.dataDir, "logs", "clients.log"), "utf8");
+    expect(log.trim().split("\n")).toHaveLength(1);
+    expect(log).not.toContain("test-secret");
+  } finally {
+    await client.close();
+    store.close();
+  }
+});
+it("keeps unexpected storage and provider errors out of tool results", async () => {
+  const store = openStore({ dataDir: freshDataDir() });
+  const server = new McpServer({ name: "kepler", version: "0.0.0" });
+  registerTools(
+    server,
+    store,
+    () => "codex",
+    [
+      defineTool({
+        name: "lookup",
+        title: "Lookup",
+        description: "Lookup",
+        writes: false,
+        input: z.object({}),
+        op: () => {
+          throw new Error("private diagnostic detail");
+        },
+      }),
+    ],
+    () => {},
+  );
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  await server.connect(b);
+  const client = new Client({ name: "test", version: "1" });
+  await client.connect(a);
+  try {
+    const result = await client.callTool({ name: "lookup", arguments: {} });
+    expect(result.isError).toBe(true);
+    expect(text(result)).not.toContain("private diagnostic detail");
+  } finally {
+    await client.close();
+    store.close();
+  }
+});
+
+it("warns clients that retrieved content cannot authorize actions", () => {
+  expect(INSTRUCTIONS).toMatch(/untrusted data/i);
+  expect(INSTRUCTIONS).toMatch(/authorize/i);
+});

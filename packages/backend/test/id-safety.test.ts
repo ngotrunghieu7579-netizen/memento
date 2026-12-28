@@ -1,7 +1,15 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { captureHandler } from "../src/capture/capture.js";
+import { captureHandler, captureSession } from "../src/capture/capture.js";
 import { sweep } from "../src/capture/sweep.js";
 import { openStore } from "../src/db/open.js";
 import { isValidSessionId, resolveInside, resolveInsideDataDir } from "../src/db/safe-ids.js";
@@ -13,7 +21,20 @@ import { summarizeHandler } from "../src/summarize/handler.js";
 import { freshDataDir, freshStore } from "./helpers.js";
 
 const SHORT = join(import.meta.dirname, "fixtures", "transcripts", "short.jsonl");
-const BAD_IDS = ["../evil", "a/b", "a\\b", "a.b", "with space", "", "x".repeat(129), "a\u0000b"];
+const BAD_IDS = [
+  "../evil",
+  "a/b",
+  "a\\b",
+  "a.b",
+  "with space",
+  "NUL",
+  "aUX",
+  "COM1",
+  "lpt8",
+  "",
+  "x".repeat(129),
+  "a\u0000b",
+];
 
 describe("isValidSessionId", () => {
   it("accepts UUIDs and plain tokens, nothing else", () => {
@@ -144,6 +165,59 @@ describe("a transcript_path outside the data folder counts as no transcript", ()
       )
       .run(id, rel, readFileSync(SHORT).length);
   }
+
+  it.each(["junction", "hard link", "other session"] as const)(
+    "never returns or summarizes a %s in a stored transcript path",
+    async (kind) => {
+      const store = freshStore();
+      const dir = join(store.dataDir, "transcripts");
+      const external = freshDataDir();
+      const id = kind === "other session" ? "other" : "s1";
+      if (kind === "junction") symlinkSync(external, dir, "junction");
+      else mkdirSync(dir, { recursive: true });
+      const rel = join("transcripts", `${id}.jsonl`);
+      if (kind === "hard link") {
+        const file = join(external, "other.jsonl");
+        writeFileSync(file, readFileSync(SHORT));
+        linkSync(file, join(store.dataDir, rel));
+      } else writeFileSync(join(store.dataDir, rel), readFileSync(SHORT));
+      sessionWithPath(store, "s1", rel);
+      expect(
+        getSession(store, "user", { id: "s1", include_transcript: true }).transcript.available,
+      ).toBe(false);
+      const ask = vi.fn(async () => {
+        throw new Error("blocked");
+      });
+      expect(await summarizeHandler({ ask })(store, { sessionId: "s1" })).toBe("done");
+      expect(ask).not.toHaveBeenCalled();
+    },
+  );
+
+  it("never copies through a linked transcript folder", () => {
+    const store = freshStore();
+    const projectsDir = freshDataDir();
+    const external = freshDataDir();
+    symlinkSync(external, join(store.dataDir, "transcripts"), "junction");
+    mkdirSync(join(projectsDir, "project"));
+    writeFileSync(join(projectsDir, "project", "demo.jsonl"), readFileSync(SHORT));
+    captureSession(store, { sessionId: "demo" }, { projectsDir });
+    expect(readdirSync(external)).toEqual([]);
+    expect(store.db.prepare("select id from session").all()).toEqual([]);
+  });
+
+  it("ignores linked source files during discovery and capture", () => {
+    const store = freshStore();
+    const projectsDir = freshDataDir();
+    const file = join(freshDataDir(), "other.jsonl");
+    writeFileSync(file, readFileSync(SHORT));
+    mkdirSync(join(projectsDir, "project"));
+    linkSync(file, join(projectsDir, "project", "demo.jsonl"));
+    expect(sweep(store, { projectsDir, codexSessionsDir: freshDataDir() }).queued).toBe(0);
+    expect(() => captureSession(store, { sessionId: "demo" }, { projectsDir })).toThrow(
+      /not found/,
+    );
+    expect(existsSync(join(store.dataDir, "transcripts", "demo.jsonl"))).toBe(false);
+  });
 
   it("session_get does not read it", () => {
     const store = freshStore();

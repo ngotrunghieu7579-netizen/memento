@@ -83,14 +83,21 @@ test("projects, section edits, secondary listings, reader, search and live archi
     if (SHOTS) await page.screenshot({ path: join(SHOTS, `sections-${name}.png`) });
   };
   const nav = page.getByRole("navigation", { name: "Main" });
-  // A project's sidebar row ends in its memory count.
+  // The number yields to Actions on touch systems and while a row has focus.
+  // Keep the locator stable and verify the actual count separately.
   const shortcut = (name: string) =>
-    nav.getByRole("button", { name: new RegExp(`^${name} \\d+$`) });
+    nav.getByRole("button").and(nav.getByTitle(name, { exact: true }));
   const projects = page.getByRole("region", { name: "Projects", exact: true });
   const row = (name: string) => projects.getByRole("listitem").filter({ hasText: name });
   for (const name of ["Kepler", "Hanoi trip", "Garden"]) {
     await expect(row(name)).toBeVisible();
-    await expect(shortcut(name)).toBeVisible();
+    const button = shortcut(name);
+    await expect(button).toBeVisible();
+    await expect(button).toHaveText(new RegExp(`^${name}\\s*\\d+$`));
+    const count = button.locator(":scope > span").last();
+    if (await count.isVisible())
+      await expect(button).toHaveAccessibleName(new RegExp(`^${name} \\d+$`));
+    else await expect(button).toHaveAccessibleName(name);
   }
   await expect(nav.getByRole("button", { name: "You & General" })).toBeVisible();
   // 12 memories and the summary of its one session.

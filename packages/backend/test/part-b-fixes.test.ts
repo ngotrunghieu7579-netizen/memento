@@ -1,7 +1,14 @@
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openStore, writeTx } from "../src/db/open.js";
 import { runModelCommand } from "../src/embed/cli.js";
-import { setEmbedderForTests } from "../src/embed/model.js";
+import {
+  modelFilesDir,
+  setEmbedderForTests,
+  verifyModel,
+  writeModelManifest,
+} from "../src/embed/model.js";
 import { createHost } from "../src/host/host.js";
 import { deleteDoc, restoreDoc, writeDoc } from "../src/ops/docs.js";
 import { createProject } from "../src/ops/projects.js";
@@ -14,7 +21,13 @@ describe("kepler model download", () => {
   it("starts the worker after a successful download", async () => {
     const dataDir = freshDataDir();
     vi.stubEnv("KEPLER_DATA_DIR", dataDir);
-    const download = vi.fn(async () => {});
+    const download = vi.fn(async (dir: string) => {
+      const base = modelFilesDir(dir);
+      mkdirSync(join(base, "onnx"), { recursive: true });
+      for (const file of ["config.json", "tokenizer.json", "onnx/model_quantized.onnx"])
+        writeFileSync(join(base, file), "{}");
+      writeModelManifest(dir);
+    });
     const startWorker = vi.fn();
     const out = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
     try {
@@ -24,6 +37,7 @@ describe("kepler model download", () => {
       vi.unstubAllEnvs();
     }
     expect(download).toHaveBeenCalledOnce();
+    expect(verifyModel(dataDir)).toBe("ok");
     expect(startWorker).toHaveBeenCalledOnce();
   });
 });

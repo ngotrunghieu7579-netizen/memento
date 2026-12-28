@@ -8,12 +8,14 @@ import {
   realpath,
   rename,
   rm,
+  symlink,
   unlink,
   writeFile,
 } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
+import { foldName } from "../db/fold.js";
 import { readFileIfExists, writeFileAtomic } from "../docs/files.js";
-import { macSystemPath } from "../references/canonical.js";
+import { canonicalFolder, macSystemPath } from "../references/canonical.js";
 import { parseSkillFile } from "./frontmatter.js";
 import { MAX_SKILL_BYTES } from "./scan.js";
 import { userSkillSources } from "./sources.js";
@@ -69,7 +71,7 @@ async function snapshot(root: string) {
         continue;
       }
       bytes += info.size;
-      if (!info.isFile() || bytes > 32 * 1024 * 1024 || files.size >= 1000)
+      if (!info.isFile() || info.nlink !== 1 || bytes > 32 * 1024 * 1024 || files.size >= 1000)
         throw new PackageError("Contains links or exceeds the size limit");
       const data = await readFile(full);
       const skillName =
@@ -173,10 +175,40 @@ async function packagePath(path: string, peers: string[]) {
 async function discover(roots: Root[]) {
   const groups = new Map<string, SharedSkill>();
   const byName = new Map<string, SharedSkill>();
+  const reserved = new Set<string>();
+  // The library also discovers grouped skills and plugin mirrors. They are never
+  // sync targets, but a second top-level installation would still appear in the client.
+  async function reserveNested(dir: string, buckets = false) {
+    for (const entry of await readdir(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "node_modules")
+        continue;
+      const child = join(dir, entry.name);
+      if (buckets) {
+        await reserveNested(child);
+        continue;
+      }
+      const path = join(child, "SKILL.md");
+      const info = await lstat(path).catch((e) => {
+        if (e.code !== "ENOENT") throw e;
+        return null;
+      });
+      if (!info) continue;
+      reserved.add(foldName(entry.name));
+      if (info.isFile() && info.nlink === 1 && info.size <= MAX_SKILL_BYTES) {
+        const name = parseSkillFile(await readFile(path, "utf8")).name;
+        if (name) reserved.add(foldName(name));
+      }
+    }
+  }
   for (const { root, agent } of roots) {
+    if (!canonicalFolder(root)) throw new PackageError("Linked skill root");
     if (!(await directory(root))) continue;
     for (const entry of await readdir(root, { withFileTypes: true })) {
       const folder = entry.name;
+      if (entry.isDirectory() && [".system", "synced"].includes(folder.toLowerCase())) {
+        await reserveNested(join(root, folder), folder.toLowerCase() === "synced");
+        continue;
+      }
       if (
         folder.startsWith(".") ||
         ["synced", "node_modules"].includes(folder.toLowerCase()) ||
@@ -195,10 +227,14 @@ async function discover(roots: Root[]) {
           : path;
         const marker = join(source, "SKILL.md");
         const info = await lstat(marker);
-        if (!info.isFile() || info.size > MAX_SKILL_BYTES) reason = "Linked or oversized SKILL.md";
+        if (!info.isFile() || info.nlink !== 1 || info.size > MAX_SKILL_BYTES)
+          reason = "Linked or oversized SKILL.md";
         else name = parseSkillFile(await readFile(marker, "utf8")).name ?? folder;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          if (entry.isDirectory()) await reserveNested(join(root, folder));
+          continue;
+        }
         reason = error instanceof PackageError ? error.message : "Cannot read SKILL.md";
       }
       const item: SharedSkill = groups.get(folder) ?? {
@@ -212,12 +248,16 @@ async function discover(roots: Root[]) {
       item.present.push(agent);
       if (!item.names.includes(name)) item.names.push(name);
       if (reason) item.reason = reason;
-      const other = byName.get(name);
+      const other = byName.get(foldName(name));
       if (other && other !== item) {
         other.reason = item.reason = "Same skill name in multiple folders";
       }
-      byName.set(name, item);
+      byName.set(foldName(name), item);
     }
+  }
+  for (const item of groups.values()) {
+    if ([item.folder, ...item.names].some((n) => reserved.has(foldName(n))))
+      item.reason = "Already installed in a managed or nested folder";
   }
   return [...groups.values()];
 }
@@ -242,6 +282,30 @@ async function reconcile(
     item.reason = "Different edits in multiple folders";
     return;
   }
+  // Codex scans both personal roots under the same home. Its skills/list
+  // deduplicates canonical paths, but not identical files. Keep separate agent
+  // profiles independent and never replace an existing directory with a link.
+  const shared = roots.findIndex((r) => r.agent === "shared");
+  const codex = roots.findIndex((r) => r.agent === "codex");
+  const sharedRoot = roots[shared]?.root;
+  const codexRoot = roots[codex]?.root;
+  let alias = -1;
+  let peer = -1;
+  if (
+    sharedRoot &&
+    codexRoot &&
+    relative(join(sharedRoot, "..", "..", ".codex", "skills"), codexRoot) === ""
+  ) {
+    if (copies[shared] && copies[codex] && paths[shared] !== paths[codex]) {
+      throw new PackageError(
+        "Codex already sees both installations. Keep one personal copy before syncing.",
+      );
+    }
+    if (!copies[shared] || !copies[codex]) {
+      alias = copies[codex] ? shared : codex;
+      peer = alias === codex ? shared : codex;
+    }
+  }
   const hash = edits.values().next().value ?? previous;
   if (!hash) throw Error("Source disappeared");
   const index = hashes.indexOf(hash);
@@ -258,9 +322,19 @@ async function reconcile(
     if (!copy) return;
     const updated = new Set<string>();
     for (const [i, target] of paths.entries()) {
-      if (hashes[i] === hash || updated.has(target)) continue;
+      if (i === alias || hashes[i] === hash || updated.has(target)) continue;
       await install(source, target, files, copies[i] ?? null, active);
       updated.add(target);
+      copied();
+    }
+    const link = paths[alias],
+      original = paths[peer];
+    if (link && original) {
+      if (!canonicalFolder(link) || !(await directory(original)))
+        throw new PackageError("Linked skill root");
+      await mkdir(dirname(link), { recursive: true });
+      if (!active() || !canonicalFolder(link)) throw Error("Destination changed");
+      await symlink(original, link, "junction");
       copied();
     }
     // Include the source in the final check. An edit during copying must never earn a check mark.

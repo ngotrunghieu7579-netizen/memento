@@ -110,7 +110,8 @@ export function guardedFetch(
   send?: typeof fetch,
 ): typeof fetch {
   return async (input, init) => {
-    const request = new Request(input, init);
+    // Do not replay a prompt or provider-specific authentication at a redirect target.
+    const request = new Request(input, { ...init, redirect: "error" });
     if (new URL(request.url).origin !== origin) throw new Error("Unexpected address for the key.");
     for (const name of [...request.headers.keys()])
       if (!ALLOWED_HEADERS.test(name)) request.headers.delete(name);

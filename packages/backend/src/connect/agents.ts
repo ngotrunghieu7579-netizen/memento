@@ -19,6 +19,7 @@ import {
   parse,
   printParseErrorCode,
 } from "jsonc-parser";
+import { findNodeExe } from "../host/node-exe.js";
 import type { ConfigAgent } from "../types.js";
 import { detectFormat, type FileChange, isPlainObject, type JsonObject } from "./apply.js";
 import { RUN_AS_NODE } from "./claude-code.js";
@@ -292,12 +293,25 @@ export function agentCommand({
   keplerJs,
   dataDir,
   handoffKey,
-}: Omit<AgentPlanInput, "env">): Required<McpCommand> {
+  env,
+}: AgentPlanInput): Required<McpCommand> {
+  // Gemini CLI refuses ELECTRON_RUN_AS_NODE. Use a real Node binary for this
+  // client, including when a Finder launch omits Homebrew from PATH.
+  const gemini = agent === "gemini-cli" && electronAsNode;
+  const command = gemini
+    ? findNodeExe(env, process.platform === "darwin" ? ["/opt/homebrew/bin", "/usr/local/bin"] : [])
+    : nodeExe;
+  if (!command) {
+    throw new ConnectFailure(
+      "gemini_node_missing",
+      "Gemini CLI needs Node.js. Install Node.js 24 and restart Memento.",
+    );
+  }
   return {
-    command: nodeExe,
+    command,
     args: [keplerJs, "mcp"],
     env: {
-      ...(electronAsNode ? { [RUN_AS_NODE]: "1" } : {}),
+      ...(electronAsNode && !gemini ? { [RUN_AS_NODE]: "1" } : {}),
       KEPLER_DATA_DIR: dataDir,
       KEPLER_CLIENT: agent,
       ...(handoffKey ? { KEPLER_HANDOFF_KEY: handoffKey } : {}),

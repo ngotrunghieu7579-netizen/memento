@@ -41,6 +41,8 @@ function sandbox() {
     KEPLER_DESKTOP_CONFIG: desktop,
     KEPLER_CODEX_HOME: join(root, ".codex"),
     KEPLER_AGENTS_HOME: join(root, "agents"),
+    // The test profile has no PATH. Supply the real runtime Gemini needs.
+    KEPLER_NODE_EXE: process.execPath,
     KEPLER_CLAUDE_BIN: FAKE_CLAUDE,
     FAKE_CLAUDE_LOG: join(root, "claude-calls.log"),
     CLAUDE_CODE_GIT_BASH_PATH: gitBash,
@@ -100,8 +102,16 @@ describe("the uninstaller's disconnect (G-2)", () => {
     writeFileSync(cursor, '{\n  // mine\n  "mcpServers": { "other": { "command": "x" } }\n}\n');
     const before = readFileSync(cursor, "utf8");
     for (const agent of ["cursor", "copilot", "gemini-cli", "antigravity", "zed"]) {
-      expect(await s.connect(agent)).toBe(0);
-      expect(s.uninstallDisconnect(agent).status).toBe(0);
+      expect(await s.connect(agent), agent).toBe(0);
+      if (agent === "gemini-cli") {
+        const path = join(s.root, "agents", ".gemini", "settings.json");
+        const entry = JSON.parse(readFileSync(path, "utf8")).mcpServers.kepler;
+        expect(entry.command).toBe(process.execPath);
+        expect(entry.env).not.toHaveProperty("ELECTRON_RUN_AS_NODE");
+        // Removing Node before Memento must not prevent a clean disconnect.
+        s.env.KEPLER_NODE_EXE = join(s.root, "removed-node.exe");
+      }
+      expect(s.uninstallDisconnect(agent).status, agent).toBe(0);
     }
     expect(readFileSync(cursor, "utf8")).toBe(before);
     expect(readFileSync(join(s.root, "agents", ".gemini", "settings.json"), "utf8")).not.toContain(

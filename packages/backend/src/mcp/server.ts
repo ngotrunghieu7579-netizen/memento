@@ -31,7 +31,8 @@ const KNOWN_CLIENTS: Record<string, Caller> = {
 
 /** Which Claude client this server is serving: the client name, then KEPLER_CLIENT. */
 export function callerFor(clientName: string | undefined, env: Env): Caller {
-  const known = clientName ? KNOWN_CLIENTS[clientName] : undefined;
+  const known =
+    clientName && Object.hasOwn(KNOWN_CLIENTS, clientName) ? KNOWN_CLIENTS[clientName] : undefined;
   if (known) return known;
   // Every entry Kepler writes names its client; the other coding agents (connect/agents.ts) are
   // known only this way, since their clientInfo names were never measured.
@@ -90,11 +91,13 @@ export function createMcpServer({
 
   server.server.oninitialized = () => {
     const client = server.server.getClientVersion();
+    const label = (value: string | undefined) =>
+      !value ? "" : /^[a-z0-9._+-]{1,80}$/i.test(value) ? value : "unknown";
     appendLog(
       store.dataDir,
       "clients.log",
-      `client="${client?.name ?? ""}" version="${client?.version ?? ""}" ` +
-        `KEPLER_CLIENT="${env.KEPLER_CLIENT ?? ""}" caller=${caller()}`,
+      `client="${label(client?.name)}" version="${label(client?.version)}" ` +
+        `KEPLER_CLIENT="${label(env.KEPLER_CLIENT)}" caller=${caller()}`,
     );
   };
 

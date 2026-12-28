@@ -5,6 +5,7 @@ import {
   closeSync,
   type Dirent,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
@@ -12,8 +13,9 @@ import {
   renameSync,
   rmSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { devCheckoutDataDir } from "../db/paths.js";
+import { directFile } from "../db/safe-ids.js";
 import { stampOf } from "./apply.js";
 
 /** The folder of the development checkout `scriptFile` lives in, or null (an installed copy has none). */
@@ -50,7 +52,7 @@ export function frozenCopyDir({
   return join(appRoot, `${stampOf(now)}-${gitSha7(repoRoot)}`);
 }
 
-const COPY_NAME = /^\d{8}-\d{6}-[0-9a-z]+$/;
+const COPY_NAME = /^\d{8}-\d{6}-(?:[0-9a-f]{4,64}|nogit)$/;
 
 export interface DeployInput {
   repoRoot: string;
@@ -77,25 +79,40 @@ export function deployFrozen({ repoRoot, appRoot, dataDir, dir, now }: DeployInp
     throw new Error("packages/backend/dist/kepler.js is missing. Run `pnpm build` first.");
   }
   const target = dir ?? frozenCopyDir({ repoRoot, appRoot, now });
-  mkdirSync(dirname(target), { recursive: true });
+  const win = process.platform === "win32";
+  if (win && /["\r\n]/.test(target)) throw new Error("Choose a valid folder for the local copy.");
+  mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+  if (!lstatSync(dirname(target)).isDirectory())
+    throw new Error("The app folder must be a directory without links.");
+  // A second Connect may pick the same stamp. Only clean up a folder this call created.
+  mkdirSync(target, { mode: 0o700 });
   const keplerJs = join(target, "dist", "kepler.js");
-
-  // pnpm is pnpm.cmd on Windows, which Node won't start without a shell. The one path argument is quoted by hand.
-  const deploy = spawnSync(
-    `pnpm --filter @kepler/backend deploy --prod --legacy --ignore-scripts "${target}"`,
-    { cwd: repoRoot, shell: true, encoding: "utf8", timeout: 600_000, windowsHide: true },
-  );
+  const args = ["--filter", "@kepler/backend", "deploy", "--prod", "--legacy", "--ignore-scripts"];
+  const options = { cwd: repoRoot, encoding: "utf8", timeout: 600_000, windowsHide: true } as const;
+  // pnpm.cmd requires cmd.exe. Keep the command fixed and expand one quoted
+  // environment variable, with delayed expansion off, for a literal Windows path.
+  const deploy = win
+    ? spawnSync("cmd.exe", ["/d", "/v:off", "/c", `pnpm ${args.join(" ")} "%KEPLER_DEPLOY_DIR%"`], {
+        ...options,
+        windowsVerbatimArguments: true,
+        env: { ...process.env, KEPLER_DEPLOY_DIR: resolve(target) },
+      })
+    : spawnSync("pnpm", [...args, resolve(target)], options);
   if (deploy.status !== 0) {
     rmSync(target, { recursive: true, force: true });
     throw new Error(`pnpm deploy failed:\n${`${deploy.stdout}${deploy.stderr}`.trim()}`);
   }
-  if (!existsSync(keplerJs)) {
+  if (!directFile(target, "dist/kepler.js") || !existsSync(keplerJs)) {
     rmSync(target, { recursive: true, force: true });
     throw new Error(`pnpm deploy finished, but ${keplerJs} is not in the copy.`);
   }
 
   const doctor = spawnSync(process.execPath, [keplerJs, "doctor"], {
-    env: { ...process.env, KEPLER_DATA_DIR: dataDir ?? join(target, ".doctor-data") },
+    env: {
+      ...process.env,
+      KEPLER_NO_KEYRING: "1",
+      KEPLER_DATA_DIR: dataDir ?? join(target, ".doctor-data"),
+    },
     encoding: "utf8",
     timeout: 120_000,
     windowsHide: true,
@@ -124,6 +141,7 @@ function inNodeUse(dir: string): boolean {
     if (entry.isDirectory()) {
       if (inNodeUse(path)) return true;
     } else if (entry.name.endsWith(".node")) {
+      if (!entry.isFile()) return true;
       try {
         closeSync(openSync(path, "r+"));
       } catch {
@@ -171,17 +189,46 @@ export function pruneOldCopies(
 ): string[] {
   let entries: string[];
   try {
+    if (!lstatSync(appRoot).isDirectory()) return [];
     entries = readdirSync(appRoot, { withFileTypes: true })
       .filter((e) => e.isDirectory())
-      .map((e) => e.name);
+      .map((e) => e.name)
+      .filter((name) => {
+        if (!COPY_NAME.test(name.replace(/\.deleting$/, ""))) return false;
+        const script = directFile(appRoot, join(name, "dist", "kepler.js"));
+        return !!script && existsSync(script);
+      });
   } catch {
     return [];
   }
+  const texts: string[] = [];
+  for (const file of referencedIn) {
+    try {
+      const current = lstatSync(file, { throwIfNoEntry: false });
+      if (!current) continue;
+      if (!current.isFile()) return [];
+      texts.push(readFileSync(file, "utf8").toLowerCase());
+    } catch {
+      return []; // Unknown references cannot authorize cleanup.
+    }
+  }
+  const referenced = (dir: string) => {
+    const needles = [dir, dir.replaceAll("\\", "\\\\"), dir.replaceAll("\\", "/")].map((n) =>
+      n.toLowerCase(),
+    );
+    return texts.some((t) => needles.some((n) => t.includes(n)));
+  };
   for (const name of entries) {
-    if (!name.endsWith(".deleting") || !COPY_NAME.test(name.slice(0, -".deleting".length)))
+    const path = join(appRoot, name);
+    if (
+      !name.endsWith(".deleting") ||
+      referenced(path.slice(0, -".deleting".length)) ||
+      path.toLowerCase() === keepDir.toLowerCase() ||
+      inNodeUse(path)
+    )
       continue;
     try {
-      rmSync(join(appRoot, name), { recursive: true, force: true });
+      rmSync(path, { recursive: true, force: true });
     } catch {
       // Still in use: the next run tries again.
     }
@@ -191,14 +238,6 @@ export function pruneOldCopies(
     .filter((n) => COPY_NAME.test(n))
     .sort()
     .reverse(); // newest first
-  const texts: string[] = [];
-  for (const file of referencedIn) {
-    try {
-      texts.push(readFileSync(file, "utf8").toLowerCase());
-    } catch {
-      // A config that can't be read can't be checked: nothing to add.
-    }
-  }
   const cutoff = now.getTime() - minAgeDays * 24 * 60 * 60 * 1000;
   const removed: string[] = [];
   names.forEach((name, index) => {
@@ -206,10 +245,7 @@ export function pruneOldCopies(
     if (index < keepNewest || dir.toLowerCase() === keepDir.toLowerCase()) return;
     const stamped = stampTime(name);
     if (stamped === null || stamped > cutoff) return;
-    const needles = [dir, dir.replaceAll("\\", "\\\\"), dir.replaceAll("\\", "/")].map((n) =>
-      n.toLowerCase(),
-    );
-    if (texts.some((t) => needles.some((n) => t.includes(n)))) return;
+    if (referenced(dir)) return;
     if (inNodeUse(dir)) return; // a loaded native module: leave the copy whole
     const doomed = `${dir}.deleting`;
     try {

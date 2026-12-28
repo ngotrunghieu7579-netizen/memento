@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_MODEL, PROVIDERS, type Provider } from "./ai/types.js";
 import { KeplerError } from "./errors.js";
@@ -101,6 +102,7 @@ function readAi(raw: unknown, summaryModel: string): AiConfig {
   const a = isObject(raw) ? raw : {};
   const provider = isProvider(a.provider) ? a.provider : "claude-code";
   const fallback = provider === "claude-code" ? summaryModel : DEFAULT_MODEL[provider];
+  const granted = a.provider === provider && a.upkeep === provider;
   const calls = a.callsPerDay;
   const inRange =
     Number.isInteger(calls) &&
@@ -110,10 +112,10 @@ function readAi(raw: unknown, summaryModel: string): AiConfig {
     provider,
     model: text(a.model) ?? fallback,
     // Agreement is per company: after a change of provider it no longer matches, so upkeep is off.
-    upkeep: isProvider(a.upkeep) && a.upkeep === provider ? a.upkeep : null,
-    autonomous: a.autonomous === true && a.upkeep === provider,
+    upkeep: granted ? provider : null,
+    autonomous: a.autonomous === true && granted,
     // Only the absent field represents a legacy combined grant.
-    sorting: (a.sorting === undefined || a.sorting === true) && a.upkeep === provider,
+    sorting: (a.sorting === undefined || a.sorting === true) && granted,
     consentId: text(a.consentId) ?? "",
     callsPerDay: calls === null ? null : inRange ? (calls as number) : CALLS_PER_DAY.default,
   };
@@ -150,6 +152,15 @@ export function readAiChoice(dataDir: string): { ai: AiConfig; unreadable: boole
   return { ai: config.ai, unreadable };
 }
 
+/** Both the renderer settings and AI choices must come from this library. */
+export function readSettingsText(dataDir: string): string {
+  const file = join(dataDir, CONFIG_FILE);
+  const entry = lstatSync(file);
+  if (!entry.isFile() || entry.nlink !== 1)
+    throw new KeplerError("invalid", "Memento needs a regular config.json file without links.");
+  return readFileSync(file, "utf8");
+}
+
 function load(dataDir: string): { config: KeplerConfig; unreadable: boolean } {
   const defaults: KeplerConfig = {
     ai: {
@@ -166,7 +177,7 @@ function load(dataDir: string): { config: KeplerConfig; unreadable: boolean } {
   const broken = { config: defaults, unreadable: true };
   let raw: string;
   try {
-    raw = readFileSync(join(dataDir, CONFIG_FILE), "utf8");
+    raw = readSettingsText(dataDir);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT")
       return { config: defaults, unreadable: false };
@@ -175,17 +186,27 @@ function load(dataDir: string): { config: KeplerConfig; unreadable: boolean } {
   let parsed: unknown;
   try {
     parsed = parseJson(raw);
-  } catch (e) {
-    logOnce(dataDir, `${CONFIG_FILE} is not valid JSON, using defaults: ${String(e)}`);
+  } catch {
+    // JSON.parse can include an excerpt of the file in its message.
+    logOnce(dataDir, `${CONFIG_FILE} is not valid JSON, using defaults`);
     return broken;
   }
   if (!isObject(parsed)) {
     logOnce(dataDir, `${CONFIG_FILE} is not a JSON object, using defaults`);
     return broken;
   }
+  return parseConfig(parsed);
+}
+
+function parseConfig(parsed: Record<string, unknown>) {
   const ai = parsed.ai;
   const unknownAi =
-    ai !== undefined && (!isObject(ai) || (ai.provider !== undefined && !isProvider(ai.provider)));
+    ai !== undefined &&
+    (!isObject(ai) ||
+      // Legacy settings may omit ai, leave it empty or specify a daily limit only.
+      // A model or maintenance grant without a provider is ambiguous.
+      (!isProvider(ai.provider) &&
+        (ai.provider !== undefined || ai.model !== undefined || ai.upkeep != null)));
   const s = isObject(parsed.summarizer) ? parsed.summarizer : {};
   const claudePath = text(s.claudePath);
   const b = isObject(parsed.backups) ? parsed.backups : {};
@@ -230,12 +251,13 @@ function load(dataDir: string): { config: KeplerConfig; unreadable: boolean } {
  * not a JSON object (broken, an array, unreadable) is refused: it may hold settings written by hand,
  * such as `summarizer.claudePath`, and replacing it would lose them.
  */
-function readForWrite(file: string): Record<string, unknown> {
+function readForWrite(dataDir: string): { parsed: Record<string, unknown>; raw?: string } {
   let raw: string;
   try {
-    raw = readFileSync(file, "utf8");
+    raw = readSettingsText(dataDir);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    if (error instanceof KeplerError) throw error;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { parsed: {} };
     // A code and a sentence, never the system's text or the full path (M-a); the raw error goes
     // to the log through the cause.
     const plain = plainError(error);
@@ -265,7 +287,7 @@ function readForWrite(file: string): Record<string, unknown> {
       `Memento's settings file, config.json, isn't valid, so Memento left it alone. Fix it or delete it, then try again.`,
     );
   }
-  return parsed;
+  return { parsed, raw };
 }
 
 /**
@@ -273,59 +295,80 @@ function readForWrite(file: string): Record<string, unknown> {
  * key it does not touch stays as it is (the app and the back end each own their own keys).
  * Written through a temporary file and a rename. Refuses a file that is not a JSON object.
  */
-function updateConfigFile(
+export function updateConfigFile(
   dataDir: string,
   change: (existing: Record<string, unknown>) => Record<string, unknown>,
 ): void {
   const file = join(dataDir, CONFIG_FILE);
-  const next = change(readForWrite(file));
-  const tmp = `${file}.${process.pid}.tmp`;
-  mkdirSync(dataDir, { recursive: true });
+  const { parsed, raw } = readForWrite(dataDir);
+  const next = change(parsed);
+  const tmp = `${file}.${randomUUID()}.tmp`;
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   try {
-    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`);
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, {
+      flag: "wx",
+      mode: 0o600,
+      flush: true,
+    });
+    // A worker, an editor or the desktop could have written a new consent
+    // decision or another preference while this copy was being prepared.
+    if (readForWrite(dataDir).raw !== raw)
+      throw new KeplerError(
+        "changed_elsewhere",
+        "Settings changed in another process. Review the current settings and try again.",
+      );
     renameSync(tmp, file);
   } catch (error) {
-    rmSync(tmp, { force: true });
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") rmSync(tmp, { force: true });
     throw error;
   }
 }
 
 /** Changes the backup settings in <dataDir>/config.json (see updateConfigFile). */
 export function writeBackupConfig(dataDir: string, change: Partial<BackupConfig>): BackupConfig {
-  const next: BackupConfig = { ...readConfig(dataDir).backups, ...change };
-  updateConfigFile(dataDir, (existing) => ({ ...existing, backups: next }));
-  return next;
+  updateConfigFile(dataDir, (existing) => ({
+    ...existing,
+    backups: { ...parseConfig(existing).config.backups, ...change },
+  }));
+  return readConfig(dataDir).backups;
 }
 
 /** Changes the AI settings in <dataDir>/config.json (see updateConfigFile). Never holds a key. */
 export function writeAiConfig(dataDir: string, change: Partial<AiConfig>): AiConfig {
-  const { ai: before, unreadable } = readAiChoice(dataDir);
-  // Only choosing a provider may write over one Memento doesn't know: any other change would
-  // quietly turn it into Claude Code.
-  if (unreadable && !change.provider) {
-    throw new KeplerError(
-      "invalid",
-      "Memento's settings file, config.json, isn't valid, so Memento left it alone. Choose the AI provider again, or fix or delete the file.",
-    );
-  }
-  const next: AiConfig = { ...before, ...change };
-  // Another company's model name means nothing to the new one, and the agreement was for the old one.
-  if (change.upkeep && change.sorting === undefined && !before.upkeep) next.sorting = true;
-  if (next.provider !== before.provider) {
-    next.model = change.model ?? DEFAULT_MODEL[next.provider];
-    next.upkeep = change.upkeep ?? null;
-    next.autonomous = false;
-    next.sorting = false;
-  }
-  updateConfigFile(dataDir, (existing) => ({ ...existing, ai: next }));
+  updateConfigFile(dataDir, (existing) => {
+    const {
+      config: { ai: before },
+      unreadable,
+    } = parseConfig(existing);
+    // Only choosing a provider may write over one Memento doesn't know: any other change would
+    // quietly turn it into Claude Code.
+    if (unreadable && !change.provider) {
+      throw new KeplerError(
+        "invalid",
+        "Memento's settings file, config.json, isn't valid, so Memento left it alone. Choose the AI provider again, or fix or delete the file.",
+      );
+    }
+    const next: AiConfig = { ...before, ...change };
+    // Another company's model name means nothing to the new one, and the agreement was for the old one.
+    if (change.upkeep && change.sorting === undefined && !before.upkeep) next.sorting = true;
+    if (next.provider !== before.provider) {
+      next.model = change.model ?? DEFAULT_MODEL[next.provider];
+      next.upkeep = change.upkeep ?? null;
+      next.autonomous = false;
+      next.sorting = false;
+    }
+    return { ...existing, ai: next };
+  });
   return readConfig(dataDir).ai;
 }
 
 /** Changes the topic settings in <dataDir>/config.json (see updateConfigFile). */
 export function writeTopicsConfig(dataDir: string, change: Partial<TopicsConfig>): TopicsConfig {
-  const next: TopicsConfig = { ...readConfig(dataDir).topics, ...change };
-  updateConfigFile(dataDir, (existing) => ({ ...existing, topics: next }));
-  return next;
+  updateConfigFile(dataDir, (existing) => ({
+    ...existing,
+    topics: { ...parseConfig(existing).config.topics, ...change },
+  }));
+  return readConfig(dataDir).topics;
 }
 
 /** Sets `summarizer.claudePath` in <dataDir>/config.json, or removes it when `path` is null (see updateConfigFile). */

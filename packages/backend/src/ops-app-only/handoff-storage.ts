@@ -2,10 +2,12 @@ import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { z } from "zod";
+import { checkDatabaseFiles } from "../db/connection.js";
 import { type Store, writeTx } from "../db/open.js";
 import { storage } from "../handoffs/attachments.js";
 import { invalid, missing } from "../handoffs/core.js";
-import { backupsDir, listBackups } from "./backup.js";
+import { backupAssetRoots, backupsDir, listBackups } from "./backup.js";
+import { purgeBackupAsset } from "./backup-assets.js";
 
 export type Retained = {
   id: string;
@@ -49,6 +51,7 @@ export function retained(store: Store): Retained[] {
   const root = storage(store.dataDir);
   const all = new Map(entries(store.db).map((e) => [e.id, { ...e, backups: 0 }]));
   for (const backup of listBackups(store.dataDir)) {
+    checkDatabaseFiles(backup.path);
     const db = new Database(backup.path, { readonly: true, fileMustExist: true });
     try {
       for (const e of entries(db)) {
@@ -81,6 +84,7 @@ export function purge(store: Store, id: string) {
       invalid("Detach this file first.");
     const marker = join(root, `${key}.purged`);
     if (!existsSync(marker)) writeFileSync(marker, "purged", { flag: "wx", flush: true });
+    for (const assets of backupAssetRoots(store.dataDir)) purgeBackupAsset(assets, key);
     rmSync(join(root, key), { force: true });
     return { id: key };
   });

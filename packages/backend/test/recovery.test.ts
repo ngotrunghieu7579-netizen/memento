@@ -336,12 +336,15 @@ describe("a put-back that fails never loses or hides the original (N-1)", () => 
     const live = join(dataDir, "kepler.db");
     try {
       restoreUnreadable(dataDir, { path: backup }, new Date(), {
-        copyFile: (_from, to) => writeFileSync(to, GARBAGE.slice(0, 500)),
         rename: (from, to) => {
           if (failRename(from, to)) throw busy();
           renameSync(from, to);
           // Opening the copy would make its own -wal: there is one beside it from here on.
-          if (from.endsWith(".restoring")) writeFileSync(`${live}-wal`, COPY_WAL);
+          if (from.endsWith(".restoring")) {
+            // Damage the placed copy, after the new preflight has validated staging.
+            writeFileSync(live, GARBAGE.slice(0, 500));
+            writeFileSync(`${live}-wal`, COPY_WAL);
+          }
         },
         remove: (path) => {
           if (failRemove(path)) throw busy();
@@ -381,7 +384,9 @@ describe("a put-back that fails never loses or hides the original (N-1)", () => 
     expect(error.message).not.toMatch(/Nothing was changed|raw text|C:\\Users/);
     expect(error.message).toContain(kept);
     // A kepler.db-wal left there would be replayed into the original once it is renamed back.
-    expect(error.message).toMatch(/delete kepler\.db-wal/);
+    expect(error.message).toMatch(/Do not delete kepler\.db-wal/);
+    expect(error.message).toContain("kepler.db-journal");
+    expect(error.message).toMatch(/separate folder/);
   });
 
   it("the copy was never placed and the main file can't go back: kepler.db is missing, and the sentence names where the data is", async () => {
@@ -509,4 +514,126 @@ describe("a missing kepler.db beside a kept original is never replaced by an emp
     expect(store.readOnly).toBe(false);
     store.close();
   });
+});
+it.each(["-wal", "-shm", "-journal"])(
+  "preserves %s without creating an empty library over missing data",
+  async (suffix) => {
+    const { dataDir, backup } = await brokenWithBackup();
+    const main = join(dataDir, "kepler.db");
+    rmSync(main);
+    const bytes = "sole surviving journal";
+    writeFileSync(main + suffix, bytes);
+    let error: unknown;
+    try {
+      openStore({ dataDir }).close();
+    } catch (cause) {
+      error = cause;
+    }
+    expect(error).toBeInstanceOf(Error);
+    expect(existsSync(main)).toBe(false);
+    expect(readFileSync(main + suffix, "utf8")).toBe(bytes);
+    const problem = classifyOpenError(error, dataDir);
+    expect(problem.message).toMatch(/missing/);
+    expect(problem.canRestore).toBe(true);
+    const { keptAs } = restoreUnreadable(dataDir, { path: backup });
+    expect(readFileSync(keptAs + suffix, "utf8")).toBe(bytes);
+    const reopened = openStore({ dataDir });
+    try {
+      expect(reopened.db.prepare("select title from memory").pluck().get()).toBe("Kept");
+    } finally {
+      reopened.close();
+    }
+  },
+);
+describe("recovery with only an orphaned journal left", () => {
+  it.each(["-wal", "-journal"])("puts %s back if placing the replacement fails", async (suffix) => {
+    const { dataDir, backup } = await brokenWithBackup();
+    const db = join(dataDir, "kepler.db");
+    rmSync(db);
+    writeFileSync(db + suffix, "uncheckpointed changes");
+    expect(() =>
+      restoreUnreadable(dataDir, { path: backup }, new Date(), {
+        rename(from, to) {
+          if (from.endsWith(".restoring"))
+            throw Object.assign(new Error("locked"), { code: "EBUSY" });
+          renameSync(from, to);
+        },
+      }),
+    ).toThrow(/in use|close/i);
+    expect(existsSync(db)).toBe(false);
+    expect(readFileSync(db + suffix, "utf8")).toBe("uncheckpointed changes");
+    expect(classifyOpenError(openError(dataDir), dataDir)).toMatchObject({
+      canRestore: true,
+      message: expect.stringMatching(/journal/i),
+    });
+  });
+
+  it("reports failure to return a journal and never creates an empty database alongside it", async () => {
+    const { dataDir, backup } = await brokenWithBackup();
+    const db = join(dataDir, "kepler.db");
+    rmSync(db);
+    writeFileSync(`${db}-wal`, "kept bytes");
+    const now = new Date("2026-03-02T03:04:05.000Z");
+    const name = "kepler-unreadable-20260302-030405-000.db-wal";
+    expect(() =>
+      restoreUnreadable(dataDir, { path: backup }, now, {
+        rename(from, to) {
+          if (from.endsWith(".restoring") || from.includes("unreadable")) throw new Error("locked");
+          renameSync(from, to);
+        },
+      }),
+    ).toThrow(name);
+    expect(readFileSync(join(dataDir, name), "utf8")).toBe("kept bytes");
+    const problem = classifyOpenError(openError(dataDir), dataDir);
+    expect(problem.message).toMatch(/journal/i);
+    expect(problem.message).not.toContain("to kepler.db,");
+    expect(problem.canRestore).toBe(true);
+    expect(existsSync(db)).toBe(false);
+  });
+});
+it("a stale recovery screen cannot replace a workspace another process already recovered", async () => {
+  const { dataDir, backup } = await brokenWithBackup();
+  const answer = recoveryHandler(dataDir, hostProblem("unreadable", join(dataDir, "kepler.db")));
+  restoreUnreadable(dataDir, { path: backup });
+  const writer = openStore({ dataDir });
+  try {
+    await saveMemory(writer, "user", { title: "New work", body: "after repair" });
+  } finally {
+    writer.close();
+  }
+  const refused = await answer({ id: 1, method: "restoreBackup", params: { path: backup } });
+  expect(refused).toMatchObject({
+    ok: false,
+    code: "conflict",
+    error: expect.stringMatching(/changed/i),
+  });
+  const current = openStore({ dataDir });
+  try {
+    expect(current.db.prepare("select title from memory order by title").pluck().all()).toEqual([
+      "Kept",
+      "New work",
+    ]);
+  } finally {
+    current.close();
+  }
+});
+
+it("detects journal changes while preparing a recovery and leaves the original in place", async () => {
+  const { dataDir, backup } = await brokenWithBackup();
+  const db = join(dataDir, "kepler.db");
+  expect(() =>
+    restoreUnreadable(dataDir, { path: backup }, new Date(), {
+      copyFile(from, to) {
+        copyFileSync(from, to);
+        writeFileSync(`${db}-wal`, "new commit during staging");
+      },
+    }),
+  ).toThrow(/changed/i);
+  expect(readFileSync(db, "utf8")).toBe(GARBAGE);
+  expect(readFileSync(`${db}-wal`, "utf8")).toBe("new commit during staging");
+  expect(
+    readdirSync(dataDir).filter(
+      (name) => name.startsWith("kepler-unreadable") || name.endsWith(".restoring"),
+    ),
+  ).toEqual([]);
 });

@@ -68,6 +68,7 @@ export const SHORT_FAILURE: Record<ConnectErrorCode, string> = {
   plan_expired: "Interrupted",
   desktop_not_found: "Not installed",
   desktop_first_start: "Open it once",
+  gemini_node_missing: "Node.js missing",
   program_missing: "Part missing",
   verify_failed: "No answer",
   verify_timeout: "Timed out",

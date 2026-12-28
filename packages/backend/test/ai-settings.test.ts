@@ -8,7 +8,7 @@ import { type KeyStore, readKey, setKeyStore, writeKey } from "../src/ai/keys.js
 import { callsToday } from "../src/ai/limits.js";
 import type { AskInput, AskProvider, AskResult, Provider } from "../src/ai/types.js";
 import { setUpkeep } from "../src/ai/upkeep.js";
-import { readConfig } from "../src/config.js";
+import { readConfig, writeAiConfig } from "../src/config.js";
 import { writeTx } from "../src/db/open.js";
 import { upkeepOn } from "../src/db/reviews.js";
 import { createHost } from "../src/host/host.js";
@@ -235,6 +235,39 @@ describe("ask", () => {
     expect(JSON.stringify(answer)).not.toContain(SLICE);
     expect(everyByte(store.dataDir)).not.toContain(SLICE);
   });
+
+  it.each(["sorting", "conflicts", "memories", "summary"] as const)(
+    "rechecks the destination after waiting for a credential before a %s request",
+    async (task) => {
+      const { store, call } = setup();
+      await call("setAi", { provider: "google", model: "gemini-3.5-flash-lite" });
+      setUpkeep(store, true);
+      const { called, map } = providers(ok({ ok: true }));
+      // Simulate a change in the desktop app while the worker is in a native
+      // credential read. No request has left the machine at this point.
+      let switched = false;
+      setKeyStore({
+        ...memoryStore,
+        get: () => {
+          if (!switched) {
+            switched = true;
+            if (task === "summary") writeAiConfig(store.dataDir, { provider: "openai" });
+            else setUpkeep(store, false);
+          }
+          return KEY;
+        },
+      });
+      const result = await ask(store, { ...input, task }, map);
+      expect(switched).toBe(true);
+      expect(called).toEqual([]);
+      expect(result.kind).toBe("not_ready");
+      expect(callsToday(store.db)).toBe(0);
+      expect(store.db.prepare("select count(*) from maintenance_reservation").pluck().get()).toBe(
+        0,
+      );
+      expect(store.db.prepare("select count(*) from ai_run").pluck().get()).toBe(0);
+    },
+  );
 
   it("the daily limit stops maintenance, not summaries or the connection test", async () => {
     const { store, call } = setup();

@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { resolveClaudeBin } from "../src/claude-paths.js";
 import {
+  childEnv,
   classifyOutput,
   cmdShimRefusal,
   notInstalled,
@@ -78,6 +79,24 @@ describe("claude run outcomes", () => {
     const first = logLines(s).find((l) => "argv" in l);
     expect(first?.credentialEnv).toEqual({});
     expect(first?.otherVar).toBe("yes");
+  });
+
+  it("keeps provider overrides, custom headers and prompt telemetry out of every subscription job", () => {
+    const env = {
+      Anthropic_CUSTOM_HEADERS: "x-test",
+      ANTHROPIC_FOUNDRY_API_KEY: "test",
+      ANTHROPIC_AWS_BASE_URL: "https://example.test",
+      CLAUDE_CODE_USE_ANTHROPIC_AWS: "1",
+      CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: "1",
+      CLAUDE_CODE_USE_FOUNDRY: "1",
+      CLAUDE_CODE_USE_MANTLE: "1",
+      CLAUDE_CODE_ENABLE_TELEMETRY: "1",
+      OTEL_LOG_USER_PROMPTS: "1",
+      OTEL_LOG_TOOL_CONTENT: "1",
+      CLAUDE_CONFIG_DIR: "/personal",
+    };
+    expect(childEnv(env)).toEqual({ KEPLER_SUMMARIZER: "1", CLAUDE_CONFIG_DIR: "/personal" });
+    expect(env.CLAUDE_CODE_USE_FOUNDRY).toBe("1");
   });
 
   it("limited: a usage-limit message waits one hour", async () => {

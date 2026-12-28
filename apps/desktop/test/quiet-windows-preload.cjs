@@ -13,6 +13,10 @@ app.on("browser-window-created", (_event, win) => {
   win.setIgnoreMouseEvents(true);
   win.focus = () => {};
   win.show = () => {
+    if (win.getOpacity() !== 0) {
+      app.exit(1);
+      return;
+    }
     win.showInactive();
   };
 });

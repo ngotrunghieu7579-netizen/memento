@@ -67,6 +67,7 @@ private final class SearchField: NSSearchField, NSSearchFieldDelegate {
   private weak var page: NSResponder?
   private var activeResult: String?
   private var editing = false
+  private var focusingFromPage = false
 
   func update(_ request: Search, emit: @escaping Emit) {
     send = emit
@@ -89,7 +90,9 @@ private final class SearchField: NSSearchField, NSSearchFieldDelegate {
     }
     if request.focus == true && currentEditor() == nil {
       rememberPage()
+      focusingFromPage = true
       window?.makeFirstResponder(self)
+      focusingFromPage = false
     } else if request.focus == false {
       releaseFocus()
     }
@@ -126,6 +129,7 @@ private final class SearchField: NSSearchField, NSSearchFieldDelegate {
     var event: [String: Any] = [
       "type": type, "id": id, "value": stringValue, "revision": revision, "owner": owner,
     ]
+    if type == "focus" && focusingFromPage { event["fromPage"] = true }
     if let key {
       let flags = (source ?? NSApp.currentEvent)?.modifierFlags ?? []
       event["key"] = key

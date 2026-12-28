@@ -55,9 +55,8 @@ export function DependencyRings({
 export function placeRing(el: HTMLElement, skip: boolean, x: number, y: number, r: number) {
   if (el.hidden !== skip) el.hidden = skip;
   if (skip) return;
-  el.style.transform =
-    "translate3d(" + x.toFixed(2) + "px," + y.toFixed(2) + "px,0) translate(-50%,-50%)";
-  const size = (r * 2 + 6).toFixed(2) + "px";
+  el.style.transform = `translate3d(${x.toFixed(2)}px,${y.toFixed(2)}px,0) translate(-50%,-50%)`;
+  const size = `${(r * 2 + 6).toFixed(2)}px`;
   if (el.style.width !== size) el.style.width = el.style.height = size;
 }
 

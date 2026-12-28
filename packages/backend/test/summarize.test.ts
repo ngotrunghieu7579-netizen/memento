@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { ask as realAsk } from "../src/ai/ask.js";
@@ -428,11 +428,16 @@ describe("after Delete forever on a session's summary (R31)", () => {
     // The source transcript in Claude's projects folder, newer than the row: the sweep captures it again.
     const projectsDir = join(freshDataDir(), "projects");
     mkdirSync(join(projectsDir, "C--Work-demo"), { recursive: true });
-    writeFileSync(
-      join(projectsDir, "C--Work-demo", `${ID}.jsonl`),
-      readFileSync(join(s.dataDir, "transcripts", `${ID}.jsonl`)),
-    );
+    const source = join(projectsDir, "C--Work-demo", `${ID}.jsonl`);
+    writeFileSync(source, readFileSync(join(s.dataDir, "transcripts", `${ID}.jsonl`)));
+    // On Windows a fresh file can share the database update's clock tick.
+    // Keep the content identical and make the promised time ordering explicit.
+    const updated = Date.parse(String(row(s, ID).updated_at));
+    const later = new Date(updated + 2_000);
+    utimesSync(source, later, later);
+    expect(statSync(source).mtimeMs).toBeGreaterThan(updated);
     expect(sweep(s.store, { now: NOW, projectsDir })).toEqual({ queued: 1 });
+    expect(row(s, ID).source_path).toBe(source);
     const swept = await drain({
       store: s.store,
       handlers: { capture_session: captureHandler({ projectsDir, now: NOW }) },

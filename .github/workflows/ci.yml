@@ -1,10 +1,9 @@
-# Windows checks for main and pull requests. Release branches also build both installers in release.yml.
 name: CI
-
 on:
+  pull_request:
+  merge_group:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -15,36 +14,55 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  windows:
-    runs-on: windows-latest
+  desktop:
+    name: Desktop (${{ matrix.platform }} ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, arch: x64, platform: windows }
+          - { os: macos-26, arch: arm64, platform: mac }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    defaults:
-      run:
-        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          arch: ${{ matrix.arch }}
+      - uses: ./.github/actions/verify
+        with:
+          coverage: ${{ matrix.platform == 'windows' }}
 
-      - name: Install pnpm
-        # The same pnpm as the packageManager field in package.json.
-        run: |
-          pm=$(node -p "require('./package.json').packageManager")
-          npm install --global "${pm%%+*}"
-          pnpm --version
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          arch: x64
+          install: "false"
+      - name: Check all dependencies, including installers
+        run: pnpm audit --audit-level high
+      - name: Review new transitive and direct dependencies
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
 
-      - name: Install
-        # Builds the native modules (better-sqlite3, sqlite-vec, @napi-rs/keyring) for Windows.
-        run: pnpm install --frozen-lockfile
-
-      - name: Lint
-        run: pnpm lint
-
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Test
-        # --no-bail: run every package's tests, so one run shows all failures.
-        run: pnpm -r --workspace-concurrency=1 --no-bail test
+  gate:
+    name: Merge gate
+    if: always()
+    needs: [desktop, dependencies]
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every platform and the dependency checks
+        env:
+          DESKTOP: ${{ needs.desktop.result }}
+          DEPENDENCIES: ${{ needs.dependencies.result }}
+        run: test "$DESKTOP" = success && test "$DEPENDENCIES" = success

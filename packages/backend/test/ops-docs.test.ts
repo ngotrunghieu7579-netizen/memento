@@ -15,7 +15,7 @@ import {
   writeDoc,
 } from "../src/ops/docs.js";
 import { createProject, getProject } from "../src/ops/projects.js";
-import { freshStore } from "./helpers.js";
+import { freshDataDir, freshStore } from "./helpers.js";
 
 function setup() {
   const s = freshStore();
@@ -380,4 +380,25 @@ describe("documents", () => {
     expect(() => restoreDoc(ro, "user", { project: P, path: "a.md" })).toThrow(NewerSchemaError);
     s.close();
   });
+});
+
+it("rejects redirected document folders and hard-linked files without reading or overwriting them", async () => {
+  const fs = await import("node:fs");
+  const s = freshStore();
+  const p = createProject(s, "user", { name: "Safe docs" });
+  const root = join(s.dataDir, "projects", p.slug);
+  const external = freshDataDir();
+  const file = join(external, "keep.md");
+  fs.writeFileSync(file, "private");
+  writeDoc(s, "user", { project: p.id, path: "a.md", content: "original" });
+  fs.symlinkSync(external, join(root, "other"), "junction");
+  expect(() =>
+    writeDoc(s, "user", { project: p.id, path: "other/new.md", content: "copied" }),
+  ).toThrow();
+  expect(fs.existsSync(join(external, "new.md"))).toBe(false);
+  fs.rmSync(join(root, "a.md"));
+  fs.linkSync(file, join(root, "a.md"));
+  expect(() => readDoc(s, "user", { project: p.id, path: "a.md" })).toThrow();
+  expect(() => writeDoc(s, "user", { project: p.id, path: "a.md", content: "change" })).toThrow();
+  expect(fs.readFileSync(file, "utf8")).toBe("private");
 });

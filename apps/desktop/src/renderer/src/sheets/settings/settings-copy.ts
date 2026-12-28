@@ -120,8 +120,8 @@ export const TOPIC_COPY = {
 };
 
 export const BACKUP_COPY = {
-  /** What a backup leaves out: the one thing nobody should count on it for. */
-  excludes: "They do not include project documents or transcripts.",
+  scope:
+    "New backups include the database, project documents, saved transcripts and managed attachments. Linked files, settings and account credentials are excluded. Older backups may contain only the database.",
   dailyHint: "Memento creates one backup each day.",
   keepHint: "When a new backup exceeds this limit, Memento removes the oldest one.",
   backedUp: "Backed up.",
@@ -134,7 +134,7 @@ export const BACKUP_COPY = {
   restoreStillRunning:
     "The restore is taking long and may still be running. Check the backups list in a few minutes: when it's done, the backup of what you had before is at the top.",
   restoreAsk:
-    "Your memories, projects and sessions go back to how they were then. Memento backs up what you have now first, so you can come back to it.",
+    "Memento backs up your current library first, then restores the database. It recovers missing files from the backup and keeps existing documents and transcripts.",
   exportTitle: "Export everything",
   exportHint:
     "One Markdown file for each memory, and one file with everything, in a folder you choose.",

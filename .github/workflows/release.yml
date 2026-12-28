@@ -1,6 +1,5 @@
-# Version tags publish a Windows and Mac GitHub release. Manual branch builds only upload artifacts.
+# Branch and manual builds only produce artifacts. Publishing requires a matching pushed tag.
 name: Release
-
 on:
   push:
     branches: ["release/**"]
@@ -15,233 +14,132 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 45
+  preflight:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          arch: x64
+          install: "false"
+      - name: Audit production and build dependencies
+        run: pnpm audit --audit-level high
+      - name: Check release notes, update channel and every shipped version
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pnpm install --filter kepler --ignore-scripts --frozen-lockfile
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft == false) | .tag_name' > shipped.txt
+          test -s shipped.txt
+          node scripts/ci/release.mjs candidate shipped.txt
+
+  package:
+    needs: preflight
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, arch: x64, platform: windows }
+          - { os: macos-26, arch: arm64, platform: mac }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 55
     defaults:
       run:
-        shell: pwsh
+        shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 24
-
-      - name: Install pnpm
-        # The same pnpm as the packageManager field in package.json.
-        run: |
-          $pm = (Get-Content package.json -Raw | ConvertFrom-Json).packageManager
-          npm install --global ($pm -split '\+')[0]
-          pnpm --version
-
-      - name: Check the tag matches the app version
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          $version = (Get-Content apps/desktop/package.json -Raw | ConvertFrom-Json).version
-          if ("v$version" -ne "${{ github.ref_name }}") {
-            Write-Error "Tag ${{ github.ref_name }} does not match apps/desktop/package.json version $version."
-            exit 1
-          }
-
-      - name: Install
-        run: pnpm install --frozen-lockfile
-
-      - name: Lint
-        run: pnpm lint
-
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Test
-        run: pnpm test
-
-      - name: Build the installer
-        # pnpm dist builds from scratch, checks the unpacked app (kepler doctor under Memento.exe),
-        # then makes the installer from that checked folder.
-        run: pnpm dist
-
-      - name: Find the installer and the update files
-        id: installer
-        # latest.yml is what the installed app reads to find an update (electron-updater); the block map
-        # lets it download only the changed blocks. Both must name this installer.
-        run: |
-          $exe = Get-ChildItem apps/desktop/release -Filter 'Memento-Setup-*.exe' | Select-Object -First 1
-          if (-not $exe) { Write-Error "No installer in apps/desktop/release."; exit 1 }
-          $yml = Join-Path $exe.DirectoryName 'latest.yml'
-          if (-not (Test-Path $yml)) { Write-Error "No latest.yml beside the installer."; exit 1 }
-          if (-not (Select-String -Path $yml -SimpleMatch "path: $($exe.Name)" -Quiet)) {
-            Write-Error "latest.yml does not name $($exe.Name)."; exit 1
-          }
-          $blockmap = "$($exe.FullName).blockmap"
-          if (-not (Test-Path $blockmap)) { Write-Error "No $($exe.Name).blockmap beside the installer."; exit 1 }
-          $hash = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash.ToLower()
-          "$hash  $($exe.Name)" | Out-File -Encoding ascii "$($exe.FullName).sha256"
-          Get-Content $yml
-          "path=$($exe.FullName)" >> $env:GITHUB_OUTPUT
-          "name=$($exe.Name)" >> $env:GITHUB_OUTPUT
-          "yml=$yml" >> $env:GITHUB_OUTPUT
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          persist-credentials: false
+      - uses: ./.github/actions/setup
         with:
-          name: ${{ steps.installer.outputs.name }}
-          path: |
-            ${{ steps.installer.outputs.path }}
-            ${{ steps.installer.outputs.path }}.sha256
-            ${{ steps.installer.outputs.path }}.blockmap
-            ${{ steps.installer.outputs.yml }}
-          if-no-files-found: error
-          retention-days: 14
-
-  build-mac:
-    # The glass module (apps/desktop/native/mac) needs the macOS 26 SDK. The app still runs from macOS 13.
-    runs-on: macos-26
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 24
-
-      - name: Install pnpm
-        # The same pnpm as the packageManager field in package.json.
+          arch: ${{ matrix.arch }}
+      - uses: ./.github/actions/verify
+      - name: Build and verify the unpacked application and native installer
         run: |
-          pm=$(node -p "require('./package.json').packageManager")
-          npm install --global "${pm%%+*}"
-          pnpm --version
-
-      - name: Check the tag matches the app version
-        if: startsWith(github.ref, 'refs/tags/')
-        run: |
-          version=$(node -p "require('./apps/desktop/package.json').version")
-          if [[ "v$version" != "${{ github.ref_name }}" ]]; then
-            echo "::error::Tag ${{ github.ref_name }} does not match apps/desktop/package.json version $version."
-            exit 1
+          if [[ "$RUNNER_OS" = Windows ]]; then
+            pnpm dist
+          else
+            pnpm dist:mac
+            codesign --verify --deep --strict apps/desktop/release/mac-arm64/Memento.app
           fi
-
-      - name: Install
-        # Fetches this Mac's native packages (darwin-arm64).
-        run: pnpm install --frozen-lockfile
-
-      - name: Lint
-        run: pnpm lint
-
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Test
-        run: pnpm test
-
-      - name: Build the Mac app
-        # pnpm dist:mac builds from scratch, checks the unpacked app (kepler doctor under
-        # Memento.app/Contents/MacOS/Memento, codesign --verify), then makes the dmg and zip.
-        run: pnpm dist:mac
-
-      - name: Check the signature
+      - name: Check update manifest, block maps and checksums
+        run: node scripts/ci/release.mjs ${{ matrix.platform }} apps/desktop/release candidate
+      - name: Retrieve the pinned upgrade baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          app=apps/desktop/release/mac-arm64/Memento.app
-          codesign --verify --deep --strict --verbose=2 "$app"
-          codesign -dv "$app" 2>&1 | grep -q 'Signature=adhoc' || { echo "::error::$app is not signed ad hoc."; exit 1; }
-
-      - name: Find the Mac files and the update file
-        id: mac
-        # latest-mac.yml is what an installed Mac copy reads to learn of a new version; it must name the zip.
-        run: |
-          cd apps/desktop/release
-          dmg=$(ls Memento-*-mac-arm64.dmg 2>/dev/null | head -1)
-          zip=$(ls Memento-*-mac-arm64.zip 2>/dev/null | head -1)
-          [[ -n "$dmg" ]] || { echo "::error::No Memento-*-mac-arm64.dmg in apps/desktop/release."; exit 1; }
-          [[ -n "$zip" ]] || { echo "::error::No Memento-*-mac-arm64.zip in apps/desktop/release."; exit 1; }
-          [[ -f latest-mac.yml ]] || { echo "::error::No latest-mac.yml beside the Mac files."; exit 1; }
-          grep -q "$zip" latest-mac.yml || { echo "::error::latest-mac.yml does not name $zip."; exit 1; }
-          [[ -f "$zip.blockmap" ]] || { echo "::error::No $zip.blockmap beside the zip."; exit 1; }
-          for f in "$dmg" "$zip"; do shasum -a 256 "$f" > "$f.sha256"; done
-          cat latest-mac.yml
-          ls -l
-
+          asset=Memento-0.1.0-beta-4.1-mac-arm64.zip
+          if [[ "$RUNNER_OS" = Windows ]]; then asset=Memento-Setup-0.1.0-beta-4.1.exe; fi
+          gh release download v0.1.0-beta-4.1 --repo ngotrunghieu7579-netizen/memento --pattern "$asset" --dir previous
+      - name: Install, upgrade and open a workspace written by the previous app
+        run: node apps/desktop/scripts/smoke-upgrade.mjs previous candidate
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Memento-mac-arm64
-          path: |
-            apps/desktop/release/Memento-*-mac-arm64.dmg
-            apps/desktop/release/Memento-*-mac-arm64.zip
-            apps/desktop/release/Memento-*-mac-arm64.*.sha256
-            apps/desktop/release/Memento-*-mac-arm64.*.blockmap
-            apps/desktop/release/latest-mac.yml
+          name: Memento-${{ matrix.platform }}-${{ matrix.arch }}
+          path: candidate/
           if-no-files-found: error
           retention-days: 14
+          compression-level: 0
 
-  release:
-    needs: [build, build-mac]
-    if: startsWith(github.ref, 'refs/tags/')
+  verify:
+    needs: package
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 10
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
     steps:
-      # Only CHANGELOG.md: the release notes start with this version's section of it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: CHANGELOG.md
-          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          arch: x64
+          install: "false"
+      - run: pnpm install --filter kepler --ignore-scripts --frozen-lockfile
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        # merge-multiple: the files land in dist/ itself. Without it, v8 put the one artifact's files
-        # straight into dist/ while the old glob looked one folder down (dist/*/*), so the
-        # v0.1.0-beta.1 run made no release.
-        # Both builds: Memento-Setup-<version>.exe (Windows) and Memento-mac-arm64.
         with:
           path: dist
           pattern: Memento-*
           merge-multiple: true
-      - name: Publish the release
+      - id: verify
+        name: Require the exact Windows and Mac file set after transfer
+        run: |
+          node scripts/ci/release.mjs combined dist
+          digest=$(sha256sum dist/* | sha256sum | cut -d' ' -f1)
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: verify
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          pattern: Memento-*
+          merge-multiple: true
+      - name: Publish the verified release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
-        # A tag with a suffix (v0.1.0-beta.1) is a pre-release: GitHub labels it, the website shows a
-        # Beta tag on its button, and only pre-release builds of the app take it as an update.
-        # dist/ holds the Windows installer, .sha256, .blockmap and latest.yml, and the Mac dmg and
-        # zip, their .sha256 files, the zip's .blockmap and latest-mac.yml: every one must be there.
-        # The installer asset matches ^Memento-Setup-.+\.exe$, which is only the installer.
+          VERIFIED: ${{ needs.verify.outputs.digest }}
         run: |
-          ls -l dist
-          # Exactly one of each main file (nullglob only here: a glob that matches nothing counts 0).
-          shopt -s nullglob
-          for want in 'dist/Memento-Setup-*.exe' 'dist/Memento-*-mac-arm64.dmg' 'dist/Memento-*-mac-arm64.zip'; do
-            matches=($want)
-            (( ${#matches[@]} == 1 )) || { echo "::error::Expected exactly one $want, found ${#matches[@]}."; exit 1; }
-          done
-          shopt -u nullglob
-          (
-            cd dist
-            version=${TAG#v}
-            for asset in "Memento-Setup-$version.exe" "Memento-$version-mac-arm64.dmg" "Memento-$version-mac-arm64.zip"; do
-              test -s "$asset.blockmap"
-              sha256sum --check "$asset.sha256"
-            done
-            ruby -ryaml -rdigest -rbase64 - "$version" <<'RUBY'
-          version = ARGV.fetch(0)
-          {"latest.yml" => ["Memento-Setup-#{version}.exe"],
-           "latest-mac.yml" => ["Memento-#{version}-mac-arm64.zip", "Memento-#{version}-mac-arm64.dmg"]}.each do |file, names|
-            manifest = YAML.safe_load(File.read(file))
-            abort "Wrong version or path in #{file}" unless manifest["version"] == version && manifest["path"] == names.first
-            files = manifest.fetch("files")
-            abort "Unexpected files in #{file}" unless files.map { |entry| entry["url"] }.sort == names.sort
-            files.each do |entry|
-              name = entry.fetch("url")
-              hash = Base64.strict_encode64(Digest::SHA512.file(name).digest)
-              abort "Wrong size or hash for #{name}" unless entry["size"] == File.size(name) && entry["sha512"] == hash
-              abort "Wrong primary hash in #{file}" if name == names.first && manifest["sha512"] != hash
-            end
-          end
-          RUBY
-          )
-          # The notes are this version's section of CHANGELOG.md ("## 0.1.0-beta.2.2 (date)" up to the
-          # next "## "), then the install notes. Its "### New", "### Changed", "### Fixed" headings
-          # become the coloured tags on the website's changelog, so a release without a section fails.
-          awk -v v="${TAG#v}" '/^## /{ if (found) exit; if ($2 == v) { found = 1; next } } found' \
-            CHANGELOG.md > changes.md
-          grep -q "^### " changes.md || { echo "::error::CHANGELOG.md has no \"## ${TAG#v}\" section with ### New, ### Changed or ### Fixed headings."; exit 1; }
-          cat changes.md > notes.md
+          test -n "$VERIFIED"
+          test "$(sha256sum dist/* | sha256sum | cut -d' ' -f1)" = "$VERIFIED"
+          awk -v v="${TAG#v}" '/^## /{ if (found) exit; if ($2 == v) { found = 1; next } } found' CHANGELOG.md > notes.md
+          grep -q '^### ' notes.md
           printf '\n---\n\n' >> notes.md
           cat >> notes.md <<'NOTES'
           **Windows 11 x64** — Download the Memento installer and verify its SHA-256 checksum before running it. The installer is unsigned. The blockmap and latest.yml are for in-app updates.
@@ -250,8 +148,5 @@ jobs:
           NOTES
           prerelease=()
           if [[ "$TAG" == *-* ]]; then prerelease=(--prerelease); fi
-          gh release create "$TAG" dist/* \
-            --repo "${{ github.repository }}" \
-            "${prerelease[@]}" \
-            --title "Memento ${{ github.ref_name }}" \
-            --notes-file notes.md
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            "${prerelease[@]}" --title "Memento $TAG" --notes-file notes.md

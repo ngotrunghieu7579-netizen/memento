@@ -1,7 +1,7 @@
 // Document work only the app does: folding in files changed outside Kepler, the views the
 // Documents screen reads, and emptying a project's recycle folder. The MCP server must never
 // import this folder: Claude recycles, only the user deletes for good.
-import { lstatSync, readdirSync, rmSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -87,7 +87,9 @@ function findMarkdown(dir: string, skipped: ReindexResult["skipped"]): Found[] {
 /** The file's text, or why it is left alone. Null when it went away meanwhile. */
 function readForIndex(file: Found): { content: string } | { why: string } | null {
   try {
-    if (statSync(file.abs).size > MAX_BYTES) return { why: "it is too long for Memento to keep" };
+    const stat = lstatSync(file.abs);
+    if (!stat.isFile() || stat.nlink !== 1) return { why: "Use a regular document without links" };
+    if (stat.size > MAX_BYTES) return { why: "it is too long for Memento to keep" };
   } catch {
     return null;
   }

@@ -57,6 +57,8 @@ export type SearchRequest = { id: string; panel?: string } & (
 export interface SearchEvent {
   id: string;
   type: "change" | "key" | "focus" | "blur";
+  /** Acknowledgement of focus requested by the renderer. */
+  fromPage?: boolean;
   value: string;
   revision: number;
   key?: string;

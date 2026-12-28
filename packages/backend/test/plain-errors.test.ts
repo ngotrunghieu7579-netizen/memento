@@ -86,6 +86,10 @@ describe("the host sends a code and a plain sentence (A-I3)", () => {
   it("a config.json Windows won't let Kepler read says so in a sentence, without its path (M-a)", async () => {
     const logged: Error[] = [];
     const store = freshStore();
+    // The settings reader checks the file and link count before reading it.
+    const config = join(store.dataDir, "config.json");
+    const original = JSON.stringify({ firstRunDone: true });
+    fs.writeFileSync(config, original);
     const host = createHost(store, { onError: (e) => logged.push(e) });
     const real = await vi.importActual<typeof import("node:fs")>("node:fs");
     vi.mocked(fs.readFileSync).mockImplementation(((
@@ -108,6 +112,7 @@ describe("the host sends a code and a plain sentence (A-I3)", () => {
     expect(r.error).not.toMatch(RAW);
     expect(r.error).not.toContain(store.dataDir);
     expect(logged.map((e) => e.message).join(" ")).toContain("EACCES");
+    expect(real.readFileSync(config, "utf8")).toBe(original);
     host.close();
   });
 

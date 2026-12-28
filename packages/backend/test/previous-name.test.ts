@@ -3,12 +3,15 @@
 // Every path here is a temporary folder: nothing touches the real home, Claude or Codex.
 import {
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,6 +80,72 @@ function countMemories(file: string): number {
 }
 
 describe("migrating the data folder from Loom to Kepler", () => {
+  it("leaves older and similarly named work folders in the home directory alone", async () => {
+    const home = tempHome();
+    await makeLoomFolder(home);
+    for (const name of ["Kepler.migrating-research", "Kepler.migrating-1-1725600000000"]) {
+      const other = join(home, name);
+      mkdirSync(other);
+      writeFileSync(join(other, "keep.md"), "unrelated notes");
+      utimesSync(other, 0, 0);
+    }
+    await migrateLegacyDataDir({ dataDir: join(home, "Kepler"), home });
+    for (const name of ["Kepler.migrating-research", "Kepler.migrating-1-1725600000000"])
+      expect(readFileSync(join(home, name, "keep.md"), "utf8")).toBe("unrelated notes");
+  });
+
+  it("leaves a folder with a similarly named user file in place", async () => {
+    const home = tempHome();
+    await makeLoomFolder(home);
+    const dataDir = join(home, "Kepler");
+    mkdirSync(dataDir);
+    writeFileSync(join(dataDir, "kepler.db-notes.md"), "research");
+    await expect(migrateLegacyDataDir({ dataDir, home })).rejects.toBeInstanceOf(
+      NotKeplersFolderError,
+    );
+    expect(readFileSync(join(dataDir, "kepler.db-notes.md"), "utf8")).toBe("research");
+  });
+
+  it("does not rename files through a linked backups folder", async () => {
+    const home = tempHome();
+    const source = await makeLoomFolder(home);
+    const outside = join(home, "outside");
+    renameSync(join(source, "backups"), outside);
+    symlinkSync(outside, join(source, "backups"), "junction");
+    const dataDir = join(home, "Kepler");
+    await expect(migrateLegacyDataDir({ dataDir, home })).rejects.toThrow(/link/i);
+    expect(readdirSync(outside)).toEqual(["loom-20261204-213644-986.db"]);
+    expect(countMemories(join(source, "loom.db"))).toBe(3);
+    expect(existsSync(dataDir)).toBe(false);
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "refuses a settings link without changing the original",
+    async () => {
+      const home = tempHome();
+      const source = await makeLoomFolder(home);
+      const outside = join(home, "outside");
+      renameSync(join(source, "config.json"), outside);
+      const before = readFileSync(outside, "utf8");
+      symlinkSync(outside, join(source, "config.json"));
+      const dataDir = join(home, "Kepler");
+      await expect(migrateLegacyDataDir({ dataDir, home })).rejects.toThrow(/link/i);
+      expect(readFileSync(outside, "utf8")).toBe(before);
+      expect(existsSync(dataDir)).toBe(false);
+    },
+  );
+
+  it("leaves an in-place migration untouched if the database is linked", async () => {
+    const home = tempHome();
+    const source = await makeLoomFolder(home);
+    const dataDir = join(home, "dev");
+    mkdirSync(dataDir);
+    linkSync(join(source, "loom.db"), join(dataDir, "loom.db"));
+    await expect(migrateLegacyDataDir({ dataDir, home })).rejects.toThrow(/link/i);
+    expect(existsSync(join(dataDir, "loom.db"))).toBe(true);
+    expect(existsSync(join(dataDir, "kepler.db"))).toBe(false);
+  });
+
   it("copies the folder, renames the database and the backups, and leaves Loom untouched", async () => {
     const home = tempHome();
     const loom = await makeLoomFolder(home);
@@ -247,6 +316,46 @@ describe("migrating the data folder from Loom to Kepler", () => {
     expect(await migrateLegacyDataDir({ dataDir: loom, home })).toEqual({ kind: "none" });
     expect(existsSync(join(loom, "loom.db"))).toBe(true);
     expect(existsSync(join(loom, "kepler.db"))).toBe(false);
+  });
+
+  it("does not rename a legacy library from under an active writer, then retries cleanly", async () => {
+    const home = tempHome();
+    const source = await makeLoomFolder(home);
+    const dataDir = join(home, "dev-data");
+    renameSync(source, dataDir);
+    const file = join(dataDir, "loom.db");
+    const writer = openConnection(file);
+    try {
+      writer.exec("begin immediate; update memory set title='Newest'");
+      await expect(migrateLegacyDataDir({ dataDir, home })).rejects.toThrow(/busy|locked|in use/i);
+      expect(existsSync(file)).toBe(true);
+      expect(existsSync(join(dataDir, "kepler.db"))).toBe(false);
+      writer.exec("commit");
+    } finally {
+      writer.close();
+    }
+    await migrateLegacyDataDir({ dataDir, home });
+    const restored = openStore({ dataDir });
+    try {
+      expect(
+        restored.db.prepare("select count(*) from memory where title='Newest'").pluck().get(),
+      ).toBe(3);
+    } finally {
+      restored.close();
+    }
+  }, 15000);
+
+  it("does not install a nested folder link when copying a legacy workspace", async () => {
+    const home = tempHome();
+    const source = await makeLoomFolder(home);
+    const dataDir = join(home, "Kepler");
+    const other = join(home, "outside");
+    mkdirSync(other);
+    writeFileSync(join(other, "keep"), "unrelated");
+    symlinkSync(other, join(source, "projects", "Atlas", "external"), "junction");
+    await expect(migrateLegacyDataDir({ dataDir, home })).rejects.toThrow(/link/i);
+    expect(existsSync(join(dataDir, "kepler.db"))).toBe(false);
+    expect(readFileSync(join(other, "keep"), "utf8")).toBe("unrelated");
   });
 
   it("renames the database in place in any other data folder", async () => {

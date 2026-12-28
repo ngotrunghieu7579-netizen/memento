@@ -10,7 +10,7 @@ import { getMemory, rowToMemory } from "../db/memory-rows.js";
 import { type Store, writeTx } from "../db/open.js";
 import { getProjectRow } from "../db/project-rows.js";
 import { withWarnings } from "../db/reviews.js";
-import { resolveInsideDataDir } from "../db/safe-ids.js";
+import { storedTranscript } from "../db/safe-ids.js";
 import { isSubsession, recordParent } from "../db/session-parent.js";
 import { getSessionRow, rowToSession, type SessionRow } from "../db/session-rows.js";
 import { KeplerError } from "../errors.js";
@@ -451,7 +451,7 @@ function sessionWithTranscript(store: Store, caller: Caller, raw: GetSessionInpu
   let text: string;
   try {
     // The whole transcript, no cap: the pages must cover everything.
-    const file = resolveInsideDataDir(store.dataDir, relPath);
+    const file = storedTranscript(store.dataDir, session.id, relPath);
     if (!file) return sessionDetail(store.db, session, { available: false, note: NO_TRANSCRIPT });
     text = condense(file).text;
   } catch {

@@ -52,6 +52,8 @@ export function ResizeHandle({
     pointerId: number;
     px: number;
     py: number;
+    lastX: number;
+    lastY: number;
     w: number;
     h: number;
     maxW: number;
@@ -97,6 +99,8 @@ export function ResizeHandle({
       pointerId,
       px: e.clientX,
       py: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
       w: x?.measure() ?? 0,
       h: y?.measure() ?? 0,
       maxW: x?.max() ?? 0,
@@ -108,6 +112,8 @@ export function ResizeHandle({
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
     const d = drag.current;
     if (!d || d.pointerId !== e.pointerId) return;
+    d.lastX = e.clientX;
+    d.lastY = e.clientY;
     if (x) {
       const w = d.w + (e.clientX - d.px) * x.grow * (x.factor ?? 1);
       x.onChange(clampSize(w, x.min, d.maxW));
@@ -119,7 +125,13 @@ export function ResizeHandle({
   };
 
   const end = (e: PointerEvent<HTMLDivElement>) => {
-    if (drag.current?.pointerId === e.pointerId) stopDrag.current();
+    const d = drag.current;
+    if (!d || d.pointerId !== e.pointerId) return;
+    // Chromium can coalesce the last move into the release. Preserve the final
+    // position without saving a size on a simple click, cancel or lost capture.
+    if (e.type === "pointerup" && ((x && e.clientX !== d.lastX) || (y && e.clientY !== d.lastY)))
+      onPointerMove(e);
+    stopDrag.current();
   };
 
   const axis = x ?? y;

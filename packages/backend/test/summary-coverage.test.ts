@@ -157,6 +157,17 @@ describe("summaryCoverage and summarizeAll", () => {
     const before = performance.now();
     expect(coverage(s)).toMatchObject({ total: 5000, waiting: 2500, missing: 2500 });
     expect(performance.now() - before).toBeLessThan(2000);
+    // A backlog of captures must not turn the join into a 5000 × 5000 scan either.
+    writeTx(s.store, () => {
+      s.store.db.prepare("update session set transcript_path=null, transcript_bytes=0").run();
+      for (let i = 0; i < 5000; i++) enqueue(s.store.db, "capture_session", { sessionId: `s${i}` });
+      s.store.db
+        .prepare("update job set run_after='2000-01-01T00:00:00.000Z' where kind='capture_session'")
+        .run();
+    });
+    const withCaptures = performance.now();
+    expect(coverage(s)).toMatchObject({ total: 5000, waiting: 5000, missing: 0, empty: 0 });
+    expect(performance.now() - withCaptures).toBeLessThan(2000);
     s.store.close();
   });
 });

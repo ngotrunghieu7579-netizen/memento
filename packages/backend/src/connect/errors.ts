@@ -15,6 +15,7 @@ import { redactHandoffKeys } from "../handoffs/access.js";
  * plan_expired         the plan is gone (the back end restarted). Action: try_again.
  * desktop_not_found    Claude Desktop isn't on this PC. Action: none.
  * desktop_first_start  Claude Desktop is installed but has never started. Action: open_desktop.
+ * gemini_node_missing Gemini CLI needs a standalone Node runtime. Action: try_again.
  * program_missing      the program a client's config runs doesn't exist. Action: try_again.
  * verify_failed        Kepler started but didn't answer as it should. Action: try_again.
  * verify_timeout       Kepler didn't answer within 15 s. Action: try_again.
@@ -34,6 +35,7 @@ export type ConnectErrorCode =
   | "plan_expired"
   | "desktop_not_found"
   | "desktop_first_start"
+  | "gemini_node_missing"
   | "program_missing"
   | "verify_failed"
   | "verify_timeout"
@@ -62,6 +64,7 @@ export const CONNECT_ACTIONS: Record<ConnectErrorCode, ConnectAction> = {
   plan_expired: "try_again",
   desktop_not_found: "none",
   desktop_first_start: "open_desktop",
+  gemini_node_missing: "try_again",
   program_missing: "try_again",
   verify_failed: "try_again",
   verify_timeout: "try_again",
@@ -140,6 +143,7 @@ export const CONNECT_MESSAGES: Record<ConnectErrorCode, string> = {
   plan_expired: "That change is no longer waiting.",
   desktop_not_found: "Claude Desktop wasn't found on this PC.",
   desktop_first_start: "Claude Desktop has never been opened on this PC.",
+  gemini_node_missing: "Gemini CLI needs Node.js. Install Node.js 24 and restart Memento.",
   program_missing: "The program the connection runs is missing.",
   verify_failed: "Memento started but didn't answer as it should.",
   verify_timeout: "Memento didn't answer in time.",

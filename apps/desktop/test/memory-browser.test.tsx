@@ -330,23 +330,33 @@ describe("the Records pane (a project's memories, scoped)", () => {
     expect(shown().editing).toBe("existing");
   });
 
-  it("the reader writes a month's name with its capital, and says when it can't open a memory (UI-33, UI-34)", async () => {
-    serve(P1);
-    const old = new Date(Date.now() - 60 * 86_400_000).toISOString();
-    const base = host.handlers.getMemory;
-    host.handlers.getMemory = (p) => {
-      if (p.id === "a") throw new Error("gone");
-      const detail = base?.(p) as { memory: Record<string, unknown> };
-      return { ...detail, memory: { ...detail.memory, createdAt: old, updatedAt: old } };
-    };
-    const user = userEvent.setup();
-    renderBrowser({ project: "p1" });
-    const reader = screen.getByRole("article", { name: "Memory" });
-    const saved = (await within(reader).findByText("Saved by")).nextElementSibling;
-    expect(saved?.textContent).toMatch(/, [A-Z][a-z]+ \d+$/);
-    await user.click(await screen.findByRole("option", { name: /Allergic to peanuts/ }));
-    expect(await within(reader).findByText(/Couldn't open this memory/)).toBeTruthy();
-  });
+  it.each([0, 1])(
+    "uses the full local date format and casing (%i years ago) and reports an unavailable memory (UI-33, UI-34)",
+    async (yearsAgo) => {
+      serve(P1);
+      const date = new Date(new Date().getFullYear() - yearsAgo, 9, 27, 12);
+      const old = date.toISOString();
+      const base = host.handlers.getMemory;
+      host.handlers.getMemory = (p) => {
+        if (p.id === "a") throw new Error("gone");
+        const detail = base?.(p) as { memory: Record<string, unknown> };
+        return { ...detail, memory: { ...detail.memory, createdAt: old, updatedAt: old } };
+      };
+      const user = userEvent.setup();
+      renderBrowser({ project: "p1" });
+      const reader = screen.getByRole("article", { name: "Memory" });
+      const saved = (await within(reader).findByText("Saved by")).nextElementSibling;
+      const label = new Intl.DateTimeFormat(undefined, {
+        month: "short",
+        day: "numeric",
+        year: yearsAgo ? "numeric" : undefined,
+      }).format(date);
+      expect(saved?.textContent).toBe(`you, ${label}`);
+      expect(saved?.querySelector("time")?.getAttribute("datetime")).toBe(old);
+      await user.click(await screen.findByRole("option", { name: /Allergic to peanuts/ }));
+      expect(await within(reader).findByText(/Couldn't open this memory/)).toBeTruthy();
+    },
+  );
 
   it("names a view that is no longer in the list instead of leaving the heading blank (UI-35)", async () => {
     serve([row("a", { kind: "fact", projectId: "p1" })]);

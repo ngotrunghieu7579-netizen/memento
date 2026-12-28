@@ -221,9 +221,11 @@ describe("host API: every screen's calls", () => {
     // The summary reaches the end of this session's transcript copy (the background calls need one).
     store.db
       .prepare(
-        "update session set transcript_path = 'transcripts/x.jsonl', transcript_bytes = 100, summarized_bytes = 100 where id = ?",
+        "update session set transcript_path = ?, transcript_bytes = 100, summarized_bytes = 100 where id = ?",
       )
-      .run(session.id);
+      .run(`transcripts/${session.id}.jsonl`, session.id);
+    mkdirSync(join(store.dataDir, "transcripts"), { recursive: true });
+    writeFileSync(join(store.dataDir, "transcripts", `${session.id}.jsonl`), "{}".padEnd(100));
     const planned = (await host.handle({
       id: 0,
       method: "planConnection",

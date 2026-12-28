@@ -23,6 +23,7 @@ import {
 } from "../claude-paths.js";
 import { readConfig } from "../config.js";
 import {
+  agentCommand,
   agentPresent,
   CONFIG_AGENT_SPECS,
   isConfigAgent,
@@ -829,13 +830,20 @@ export function createConnectRunner(opts: ConnectRunnerOptions): ConnectRunner {
   };
 
   const verifyOne = async (client: ConnectClient, desktopConfig: string | null) => {
-    if (client === "claude-code") return verifiers["claude-code"](claudeHome(env), {});
-    if (client === "claude-desktop")
-      return verifiers["claude-desktop"](desktopConfig as string, {});
-    if (isConfigAgent(client)) return verifiers.agent(client, env, {});
-    if (client !== "codex") return unreachable(client);
-    // Codex: config.toml is TOML; the command checked is the one this build just wrote there.
+    // A client or another process may have changed the entry after Connect.
+    // Pin the program, arguments and environment to this installation.
     const t = opts.target as ConnectTargetLike;
+    if (isConfigAgent(client)) {
+      const expected = agentCommand({
+        agent: client,
+        env,
+        nodeExe: t.nodeExe,
+        keplerJs: t.keplerJs,
+        dataDir: store.dataDir,
+        electronAsNode: t.electronAsNode,
+      });
+      return verifiers.agent(client, env, { expected });
+    }
     const entry = keplerMcpEntry({
       claudeHome: "",
       nodeExe: t.nodeExe,
@@ -843,11 +851,17 @@ export function createConnectRunner(opts: ConnectRunnerOptions): ConnectRunner {
       dataDir: store.dataDir,
       electronAsNode: t.electronAsNode,
     });
-    return verifiers.codex({
+    const expected = {
       command: entry.command,
       args: entry.args,
-      env: { ...entry.env, KEPLER_CLIENT: "codex" },
-    });
+      env: { ...entry.env, KEPLER_CLIENT: client },
+    };
+    if (client === "claude-code") return verifiers["claude-code"](claudeHome(env), { expected });
+    if (client === "claude-desktop")
+      return verifiers["claude-desktop"](desktopConfig as string, { expected });
+    if (client !== "codex") return unreachable(client);
+    // Codex uses the command just written to TOML.
+    return verifiers.codex(expected);
   };
 
   /**
@@ -1074,8 +1088,11 @@ export function createConnectRunner(opts: ConnectRunnerOptions): ConnectRunner {
                 },
                 env,
               ).length === 0;
-          } catch {
-            matches = null;
+          } catch (error) {
+            matches =
+              error instanceof ConnectFailure && error.code === "gemini_node_missing"
+                ? false
+                : null;
           }
         }
         const verified = lastVerify.get(client) ?? null;
@@ -1134,6 +1151,8 @@ export function createConnectRunner(opts: ConnectRunnerOptions): ConnectRunner {
         const base = baseState(client, installed);
         if (base === "not_connected") return false;
         if (client === "claude-code" && !claude) return false;
+        // Switching to an external runtime must be an explicit reconnect.
+        if (client === "gemini-cli" && target.electronAsNode) return false;
         let changes: Change[];
         try {
           changes = plannedChanges(

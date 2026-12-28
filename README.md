@@ -96,7 +96,7 @@ Star frequent projects, link multiple folders and keep versioned documents besid
 
 ## Data and privacy
 
-Your library lives on your computer. No Memento account is required. Schedule daily backups, restore a previous backup or export memories as Markdown and JSON. Review agent connections and control access to handoffs and linked files.
+Your library lives on your computer. No Memento account is required. Schedule daily backups, restore a previous backup or export memories as Markdown and JSON. Keep each new backup database together with its matching `.db.assets` folder, when present. [Backups and recovery](docs/backup-recovery.md) explains what to copy, including the limits of older backups. Review agent connections and control access to handoffs and linked files.
 
 AI jobs use one provider and one model, chosen in **Settings → AI**: Claude Code on your subscription (the default), or Anthropic, OpenAI or Google with your own API key. Claude Code and an Anthropic key both send to Anthropic. A key is kept only in the operating system's credential store and sent only to its own company. If the provider fails, the work waits. Memento never sends it to another company instead. When you change provider, later summaries and skill checks go to the new one. Conflict checks and sorting turn off until you turn them on again.
 
@@ -111,6 +111,7 @@ AI jobs use one provider and one model, chosen in **Settings → AI**: Claude Co
 | Skill checks (on by default) | For skills the local model is unsure about, your provider receives the skill's name and the first 8,000 characters of its file. At most 30 a day. `skills.haikuReview: false` in `config.json` turns this off. |
 | Connection test | A fixed test message, only when you click **Test**. |
 | Handoff status | GitHub receives the repository owner, name and PR number. You can disable these checks in Handoff permissions. |
+| Local search | The installed app requests the model and tokenizer from Hugging Face when needed. Embeddings are computed locally. Keyword search remains available while offline. |
 | Updates and usage | Update checks contact GitHub. Optional daily reporting sends the app version and platform. Reporting is off by default. |
 
 </details>
@@ -128,7 +129,7 @@ AI jobs use one provider and one model, chosen in **Settings → AI**: Claude Co
 4. **Try another session or agent.** Ask, “Which databases does this project use? Check Memento.”
 
 > [!IMPORTANT]
-> **Coming from Kepler?** Install Memento manually. Older builds may miss updates. This is the same project under a new name. Keep your existing library in `%USERPROFILE%\Kepler`. The command and MCP server name remain `kepler`.
+> **Coming from Kepler?** Install Memento manually. Older builds may miss updates. This is the same project under a new name. Back up the existing library and keep it in `%USERPROFILE%\Kepler` on Windows or `~/Kepler` on Mac. The command and MCP server name remain `kepler`.
 
 ## Supported agents
 
@@ -139,7 +140,7 @@ AI jobs use one provider and one model, chosen in **Settings → AI**: Claude Co
 | Codex | Shared memory tools and session history with detected commits and pull requests |
 | Cursor, GitHub Copilot, Gemini CLI, Antigravity and Zed | Access to the shared memory tools through MCP |
 
-Automatic capture varies by client. You can disconnect individual clients in Settings. [Explore the tools and permissions](docs/app/core%20functionalities.md)
+For Gemini CLI, install Node.js 24 for your platform and [reconnect Gemini](docs/troubleshooting.md#gemini-cli-shows-disconnected) after upgrading. Automatic capture varies by client. You can disconnect individual clients in Settings. [Explore the tools and permissions](docs/mcp.md)
 
 ## Documentation
 
@@ -147,12 +148,15 @@ Automatic capture varies by client. You can disconnect individual clients in Set
 - [Project knowledge](docs/app/project-knowledge.md)
 - [Conflicting memories](docs/app/conflicting-memories.md)
 - [Superseded memories](docs/app/superseded-memories.md)
+- [Backing up and recovering a workspace](docs/backup-recovery.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [MCP tools and permissions](docs/mcp.md)
 - [Release history](CHANGELOG.md)
 
 ## Development and support
 
 Use Node 24 and pnpm 12. From the repository root, run `pnpm install` and `pnpm dev`. Development builds use a separate data directory. See the [development guide](docs/development.md) for testing and packaging.
 
-[Report a bug](https://github.com/ngotrunghieu7579-netizen/memento/issues) · [Report a security issue privately](https://github.com/ngotrunghieu7579-netizen/memento/security) · [Change history](CHANGELOG.md) · [Contribution policy](CONTRIBUTING.md) · [AGPL-3.0](LICENSE)
+[Report a bug](https://github.com/ngotrunghieu7579-netizen/memento/issues) · [Security and private reporting](SECURITY.md) · [Change history](CHANGELOG.md) · [Contribution policy](CONTRIBUTING.md) · [AGPL-3.0](LICENSE)
 
 Memento is independent of Anthropic and OpenAI. Geist and Geist Mono are distributed under the SIL Open Font License. Planet textures by [Solar System Scope](https://www.solarsystemscope.com/textures/) are licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Screenshots show sample data.

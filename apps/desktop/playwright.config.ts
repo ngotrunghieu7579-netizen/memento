@@ -10,6 +10,7 @@ export default defineConfig({
   // The first window and the first search can take a few seconds on a cold start.
   expect: { timeout: 15_000 },
   workers: 1,
+  use: { screenshot: "only-on-failure" },
   reporter: "list",
   outputDir: "test-results",
 });

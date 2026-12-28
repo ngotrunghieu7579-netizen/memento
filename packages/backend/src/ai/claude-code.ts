@@ -1,7 +1,7 @@
 // The "Claude Code" provider: one locked-down `claude -p` on the user's subscription. No tools, no
 // MCP servers, no hooks, no user settings, no saved transcript; the prompt goes in on stdin.
 import { randomBytes } from "node:crypto";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type ClaudeBin, resolveClaudeBin } from "../claude-paths.js";
 import { readConfig, type SummarizerConfig } from "../config.js";
@@ -69,13 +69,20 @@ export function claudeCodeProvider(options: ClaudeCodeOptions = {}): AskProvider
       if (refused?.kind === "error") return failed(refused.message);
 
       const dir = aiRunDir(dataDir);
-      mkdirSync(dir, { recursive: true });
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (!lstatSync(dir).isDirectory())
+        return failed("Claude Code needs a local working folder without links.");
       const stamp = `${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
       const mcp = join(dir, `mcp-${stamp}.json`);
       const settings = join(dir, `settings-${stamp}.json`);
-      created.push(mcp, settings);
-      writeFileSync(mcp, JSON.stringify({ mcpServers: {} }));
-      writeFileSync(settings, JSON.stringify({ disableAllHooks: true }));
+
+      writeFileSync(mcp, JSON.stringify({ mcpServers: {} }), { flag: "wx", mode: 0o600 });
+      created.push(mcp);
+      writeFileSync(settings, JSON.stringify({ disableAllHooks: true }), {
+        flag: "wx",
+        mode: 0o600,
+      });
+      created.push(settings);
 
       const run = await spawnClaude({
         bin,

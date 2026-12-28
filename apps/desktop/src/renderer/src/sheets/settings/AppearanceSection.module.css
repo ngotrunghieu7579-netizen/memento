@@ -19,10 +19,10 @@
   min-width: 52px;
   font: 12px var(--font-mono);
 }
-.zoom button:hover:enabled {
-  background: var(--tint-2);
-}
 .zoom button:disabled {
   color: var(--muted);
   cursor: default;
+}
+.zoom button:hover:enabled {
+  background: var(--tint-2);
 }

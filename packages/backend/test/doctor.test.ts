@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { resolveDataDir } from "../src/db/paths.js";
 import { runDoctor } from "../src/doctor.js";
+import { runKepler } from "./cli.js";
 import { freshDataDir } from "./helpers.js";
 
 describe("resolveDataDir", () => {
@@ -42,6 +43,15 @@ describe("runDoctor", () => {
 });
 
 describe("runDoctor without the keyring (final review)", () => {
+  it("the command respects KEPLER_NO_KEYRING and still tests the database", () => {
+    const result = runKepler(["doctor"], {
+      dataDir: freshDataDir(),
+      env: { KEPLER_NO_KEYRING: "1" },
+    });
+    expect(result.code).toBe(0);
+    expect(result.stdout).toMatch(/Keyring:\s+skipped/);
+    expect(result.stdout).toMatch(/SQLite:\s+3\./);
+  });
   it("skips the keyring probe when asked, so the app never writes a credential at start-up", async () => {
     const report = await runDoctor({ dataDir: freshDataDir(), keyring: false, embedding: false });
     expect(report.keyring).toBe("skipped");

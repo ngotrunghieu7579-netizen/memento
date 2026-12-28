@@ -1,9 +1,11 @@
 import {
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -13,13 +15,13 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { createSkillSharing } from "../src/skills/share.js";
 
-function sandbox() {
+function sandbox(codexHome = "codex") {
   const root = mkdtempSync(join(tmpdir(), "kepler-sharing-"));
   roots.push(root);
   const env = {
     KEPLER_CLAUDE_HOME: join(root, "claude"),
     KEPLER_CLAUDE_DATA_DIR: join(root, "data"),
-    KEPLER_CODEX_HOME: join(root, "codex"),
+    KEPLER_CODEX_HOME: join(root, codexHome),
     KEPLER_AGENTS_HOME: root,
   };
   const open = () => createSkillSharing(root, env);
@@ -168,4 +170,54 @@ it("cancels a queued auto run and never publishes to a linked staging directory"
   expect((await service.request("automatic")).skipped).toEqual(["review"]);
   expect(existsSync(path("claude"))).toBe(false);
   expect((await service.request("off")).skills).toEqual([]);
+});
+
+it("recognizes nested personal installations and case aliases before copying", async () => {
+  const { open, path, put } = sandbox();
+  put("claude", "---\nname: Review\n---\nnew", "review");
+  put("codex", "---\nname: review\n---\nlocal edits", "tools/peer");
+  const sync = open();
+  await sync.request("manual");
+  for (let n = 0; n < 2; n++) {
+    const result = await sync.request("sync");
+    expect(result.copied).toBe(0);
+    expect(result.skills.find((s) => s.folder === "review")?.state).toBe("skipped");
+    expect(existsSync(path("codex"))).toBe(false);
+    expect(readFileSync(join(path("codex", "tools/peer"), "SKILL.md"), "utf8")).toContain(
+      "local edits",
+    );
+  }
+});
+it("never distributes a hard-linked support file", async () => {
+  const { open, path, put } = sandbox();
+  put("claude", "skill");
+  const source = join(path("claude"), "../../private.txt");
+  writeFileSync(source, "do not sync");
+  linkSync(source, join(path("claude"), "notes.txt"));
+  const result = await open().request("automatic");
+  expect(result.copied).toBe(0);
+  expect(existsSync(path("codex"))).toBe(false);
+});
+
+it.each(["claude", ".agents", ".codex"])(
+  "publishes one physical skill across the two user roots Codex reads, from %s",
+  async (source) => {
+    const { open, path, put } = sandbox(".codex");
+    put(source, "---\nname: review\n---\ntext");
+    const sync = open();
+    await sync.request("manual");
+    const result = await sync.request("sync");
+    expect(result.skills).toMatchObject([{ state: "synced" }]);
+    expect(realpathSync(path(".codex"))).toBe(realpathSync(path(".agents")));
+    expect((await sync.request("sync")).copied).toBe(0);
+    expect(readFileSync(join(path("claude"), "SKILL.md"), "utf8")).toContain("text");
+  },
+);
+it("flags two already independent user installations instead of taking ownership", async () => {
+  const { open, path, put } = sandbox(".codex");
+  put(".agents", "first");
+  put(".codex", "first");
+  const result = await open().request("automatic");
+  expect(result.skipped).toEqual(["review"]);
+  expect(realpathSync(path(".codex"))).not.toBe(realpathSync(path(".agents")));
 });

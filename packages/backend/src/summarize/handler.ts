@@ -10,7 +10,7 @@ import { getMemory } from "../db/memory-rows.js";
 import { getMeta, setMeta } from "../db/meta.js";
 import { type Store, writeTx } from "../db/open.js";
 import { eligible } from "../db/reviews.js";
-import { resolveInsideDataDir } from "../db/safe-ids.js";
+import { storedTranscript } from "../db/safe-ids.js";
 import type { SessionRow } from "../db/session-rows.js";
 import { claudeNotReadyUntil } from "../jobs/state.js";
 import type { JobHandler } from "../jobs/worker.js";
@@ -109,8 +109,11 @@ export function summarizeHandler(options: SummarizeHandlerOptions = {}): JobHand
 
     // 3. Condense. A continuation gets only the new part, plus the old summary and a short tail.
     const endByte = session.transcript_bytes;
-    const file = resolveInsideDataDir(store.dataDir, session.transcript_path);
-    if (!file) return skip("the transcript path is outside the data folder");
+    const file = storedTranscript(store.dataDir, sessionId, session.transcript_path);
+    if (!file)
+      return skip(
+        "the transcript path is outside the data folder, linked, or belongs to another session",
+      );
     const isContinuation = session.summarized_bytes > 0 && session.summary_memory_id !== null;
     const existing =
       isContinuation && session.summary_memory_id

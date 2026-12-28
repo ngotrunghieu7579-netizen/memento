@@ -1,6 +1,6 @@
 // The local embedding model. The library is loaded by dynamic import only: the hook fast path
 // must never reach transformers, onnxruntime-node or sharp. Nothing here downloads except downloadModel.
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   createReadStream,
@@ -17,9 +17,11 @@ import {
 } from "node:fs";
 import { stat } from "node:fs/promises";
 import { join, relative, sep } from "node:path";
+import { directFile } from "../db/safe-ids.js";
 import { appendLog } from "../logs.js";
+import { fetchPinnedModel, MODEL_FILES, MODEL_ID, MODEL_REVISION } from "./download.js";
 
-export const MODEL_ID = "Xenova/paraphrase-multilingual-MiniLM-L12-v2";
+export { MODEL_ID };
 export const MODEL_DTYPE = "q8";
 export const MODEL_DIMENSIONS = 384;
 export const MODEL_SOURCE = `https://huggingface.co/${MODEL_ID}`;
@@ -64,7 +66,50 @@ const MANIFEST_FILE = "kepler-manifest.json";
 export type ModelHealth = "ok" | "missing" | "corrupt";
 
 interface Manifest {
+  revision?: string;
   files: Record<string, { size: number; sha256: string }>;
+}
+
+function safeCache(dataDir: string) {
+  return [PARTIAL_FILE, MANIFEST_FILE, ...Object.keys(MODEL_FILES)].every(
+    (name) => directFile(dataDir, join("models", MODEL_ID, name)) !== null,
+  );
+}
+
+function manifestFile(dir: string, name: string) {
+  if (name.split("/").some((part) => !part || part === "." || part === ".." || /[\\:]/.test(part)))
+    return null;
+  return directFile(dir, name);
+}
+
+function checkManifest(manifest: Manifest) {
+  if (FILES.some((f) => !manifest.files[f.split(sep).join("/")])) return false;
+  // Caches made by earlier versions continue to use their download-time hashes.
+  if (manifest.revision === undefined) return true;
+  return (
+    manifest.revision === MODEL_REVISION &&
+    Object.keys(MODEL_FILES).length === Object.keys(manifest.files).length &&
+    Object.entries(MODEL_FILES).every(
+      ([name, expected]) =>
+        manifest.files[name]?.size === expected.size &&
+        manifest.files[name]?.sha256 === expected.sha256,
+    )
+  );
+}
+
+function saveManifest(dir: string, files: Manifest["files"]) {
+  const target = join(dir, MANIFEST_FILE);
+  const tmp = `${target}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify({ files } satisfies Manifest, null, 2)}\n`, {
+      flag: "wx",
+      mode: 0o600,
+      flush: true,
+    });
+    renameSync(tmp, target);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
 }
 
 /** Every file under `dir` except the manifest, as '/'-separated relative paths. */
@@ -104,20 +149,15 @@ function sha256Of(file: string): string {
  * told apart from a good one. Written after a download, never by a check.
  */
 export function writeModelManifest(dataDir: string): void {
+  if (!safeCache(dataDir)) throw new Error("Use a search model folder without links.");
   const dir = modelFilesDir(dataDir);
   const files: Manifest["files"] = {};
   for (const name of listModelFiles(dir)) {
     const file = join(dir, ...name.split("/"));
     files[name] = { size: statSync(file).size, sha256: sha256Of(file) };
   }
-  const target = join(dir, MANIFEST_FILE);
-  const tmp = `${target}.tmp`;
-  writeFileSync(
-    tmp,
-    `${JSON.stringify({ files } satisfies Manifest, null, 2)}
-`,
-  );
-  renameSync(tmp, target);
+  saveManifest(dir, files);
+  verified.delete(dataDir);
 }
 
 /**
@@ -127,7 +167,7 @@ export function writeModelManifest(dataDir: string): void {
  * then, and `kepler model download --force` fixes that). Reads every byte of the model, about 120 MB.
  */
 export function verifyModel(dataDir: string): ModelHealth {
-  if (unfinished(dataDir)) return "corrupt";
+  if (!safeCache(dataDir) || unfinished(dataDir)) return "corrupt";
   if (!isModelPresent(dataDir)) return "missing";
   const dir = modelFilesDir(dataDir);
   try {
@@ -143,12 +183,10 @@ export function verifyModel(dataDir: string): ModelHealth {
       return "ok";
     }
     const manifest = JSON.parse(raw) as Manifest;
-    for (const f of FILES) {
-      if (!manifest.files[f.split(sep).join("/")]) return "corrupt";
-    }
+    if (!checkManifest(manifest)) return "corrupt";
     for (const [name, expected] of Object.entries(manifest.files)) {
-      const file = join(dir, ...name.split("/"));
-      if (!existsSync(file)) return "corrupt";
+      const file = manifestFile(dir, name);
+      if (!file || !existsSync(file)) return "corrupt";
       if (statSync(file).size !== expected.size) return "corrupt";
       if (sha256Of(file) !== expected.sha256) return "corrupt";
     }
@@ -171,16 +209,14 @@ function sha256OfAsync(file: string): Promise<string> {
 
 /** writeModelManifest without blocking the event loop (the app host's download). */
 export async function writeModelManifestAsync(dataDir: string): Promise<void> {
+  if (!safeCache(dataDir)) throw new Error("Use a search model folder without links.");
   const dir = modelFilesDir(dataDir);
   const files: Manifest["files"] = {};
   for (const name of listModelFiles(dir)) {
     const file = join(dir, ...name.split("/"));
     files[name] = { size: (await stat(file)).size, sha256: await sha256OfAsync(file) };
   }
-  const target = join(dir, MANIFEST_FILE);
-  const tmp = `${target}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify({ files } satisfies Manifest, null, 2)}\n`);
-  renameSync(tmp, target);
+  saveManifest(dir, files);
   verified.delete(dataDir);
 }
 
@@ -193,7 +229,7 @@ function fingerprint(dataDir: string): string {
   for (const name of [...listModelFiles(dir), MANIFEST_FILE]) {
     try {
       const s = statSync(join(dir, ...name.split("/")));
-      parts.push(`${name}:${s.size}:${s.mtimeMs}`);
+      parts.push(`${name}:${s.size}:${s.mtimeMs}:${s.ctimeMs}:${s.ino}`);
     } catch {
       parts.push(`${name}:-`);
     }
@@ -206,9 +242,14 @@ function fingerprint(dataDir: string): string {
  * and remembers the answer until a file's size or time changes, so opening Settings again is instant.
  */
 export async function verifyModelAsync(dataDir: string): Promise<ModelHealth> {
-  if (unfinished(dataDir)) return "corrupt";
+  if (!safeCache(dataDir) || unfinished(dataDir)) return "corrupt";
   if (!isModelPresent(dataDir)) return "missing";
-  const key = fingerprint(dataDir);
+  let key: string;
+  try {
+    key = fingerprint(dataDir);
+  } catch {
+    return "corrupt";
+  }
   const known = verified.get(dataDir);
   if (known?.key === key) return known.health;
   const dir = modelFilesDir(dataDir);
@@ -218,11 +259,11 @@ export async function verifyModelAsync(dataDir: string): Promise<ModelHealth> {
       health = verifyModel(dataDir); // no manifest: only sizes and small JSON files are read
     } else {
       const manifest = JSON.parse(readFileSync(join(dir, MANIFEST_FILE), "utf8")) as Manifest;
-      if (FILES.some((f) => !manifest.files[f.split(sep).join("/")])) health = "corrupt";
+      if (!checkManifest(manifest)) health = "corrupt";
       for (const [name, expected] of Object.entries(manifest.files)) {
         if (health !== "ok") break;
-        const file = join(dir, ...name.split("/"));
-        if (!existsSync(file) || statSync(file).size !== expected.size) health = "corrupt";
+        const file = manifestFile(dir, name);
+        if (!file || !existsSync(file) || statSync(file).size !== expected.size) health = "corrupt";
         else if ((await sha256OfAsync(file)) !== expected.sha256) health = "corrupt";
       }
     }
@@ -235,7 +276,7 @@ export async function verifyModelAsync(dataDir: string): Promise<ModelHealth> {
 
 /**
  * One sentence for a failed download (G-20): offline, the disk full, blocked on the way, or
- * cancelled. Anything else keeps a short form of the library's message.
+ * cancelled. Never quote a network error that might contain credentials or a signed URL.
  */
 export function downloadErrorSentence(error: unknown): string {
   const e = error as { name?: string; code?: string; message?: string; cause?: { code?: string } };
@@ -255,12 +296,19 @@ export function downloadErrorSentence(error: unknown): string {
   ) {
     return "Memento couldn't reach Hugging Face. Check your connection, then try again.";
   }
-  return `The download didn't finish (${(e?.message ?? String(error)).slice(0, 160)}). Try again.`;
+  if (/connection reset/i.test(text))
+    return "Download interrupted by a connection reset. Try again.";
+  if (/size or checksum/.test(text))
+    return "The search model failed verification. Try downloading it again.";
+  return "The download didn't finish. Try again.";
 }
 
 /** Deletes the model's files (not other models, not the rest of the data folder). Used before a forced download. */
 export function removeModelFiles(dataDir: string): void {
+  if (!directFile(dataDir, join("models", MODEL_ID, PARTIAL_FILE)))
+    throw new Error("Use a search model folder without links.");
   rmSync(modelFilesDir(dataDir), { recursive: true, force: true });
+  verified.delete(dataDir);
 }
 
 let override: Embedder | null = null;
@@ -293,11 +341,11 @@ export function embedderLoaded(dataDir: string): boolean {
   return cached?.dataDir === dataDir && cached.ready;
 }
 
-async function configure(dataDir: string, remote: boolean) {
+async function configure(dataDir: string) {
   const lib = await import("@huggingface/transformers");
   lib.env.cacheDir = modelDir(dataDir);
   lib.env.localModelPath = modelDir(dataDir);
-  lib.env.allowRemoteModels = remote;
+  lib.env.allowRemoteModels = false;
   return lib;
 }
 
@@ -316,9 +364,12 @@ export async function embed(
   if (override) return override(dataDir, texts, role);
   if (!cached || cached.dataDir !== dataDir) {
     const extractor = (async () => {
-      const lib = await configure(dataDir, false);
+      if ((await verifyModelAsync(dataDir)) !== "ok")
+        throw new Error("Search model missing or corrupt.");
+      const lib = await configure(dataDir);
       return (await lib.pipeline("feature-extraction", MODEL_ID, {
         dtype: MODEL_DTYPE,
+        local_files_only: true,
       })) as unknown as Extractor;
     })();
     const entry = { dataDir, extractor, ready: false };
@@ -350,15 +401,6 @@ export async function warmEmbedder(dataDir: string): Promise<void> {
   await embed(dataDir, ["warm up"], "passage");
 }
 
-function dirSizeBytes(dir: string): number {
-  let total = 0;
-  for (const name of readdirSync(dir)) {
-    const s = statSync(join(dir, name));
-    total += s.isDirectory() ? dirSizeBytes(join(dir, name)) : s.size;
-  }
-  return total;
-}
-
 /** How far a download is: bytes of the files started so far. */
 export interface DownloadProgress {
   loaded: number;
@@ -371,57 +413,33 @@ export interface DownloadOptions {
   signal?: AbortSignal;
 }
 
-/**
- * Fetches the model into <dataDir>/models. The only place remote fetching is turned on; the
- * source and the downloaded size go to logs/network.log. Reports progress, can be aborted, and
- * hashes the files for the manifest without blocking the event loop.
- */
+/** Download only pinned, public model bytes. Keep inference completely offline. */
 export async function downloadModel(dataDir: string, options: DownloadOptions = {}): Promise<void> {
-  appendLog(dataDir, "network.log", `model download start: ${MODEL_SOURCE} (dtype ${MODEL_DTYPE})`);
+  options.signal?.throwIfAborted();
+  if (!safeCache(dataDir)) throw new Error("Use a search model folder without links.");
+  appendLog(
+    dataDir,
+    "network.log",
+    `model download start: ${MODEL_SOURCE} at ${MODEL_REVISION} (dtype ${MODEL_DTYPE})`,
+  );
   cached = null;
-  mkdirSync(modelFilesDir(dataDir), { recursive: true });
-  writeFileSync(join(modelFilesDir(dataDir), PARTIAL_FILE), "");
-  const lib = await configure(dataDir, true);
-  const plainFetch = lib.env.fetch;
-  const files = new Map<string, DownloadProgress>();
+  verified.delete(dataDir);
+  const dir = modelFilesDir(dataDir);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const marker = join(dir, PARTIAL_FILE);
+  writeFileSync(marker, "", { flag: "wx", mode: 0o600, flush: true });
   try {
-    if (options.signal) {
-      const signal = options.signal;
-      lib.env.fetch = (input: string | URL, init?: Record<string, unknown>) =>
-        plainFetch(input, { ...(init ?? {}), signal });
-    }
-    const extractor = await lib.pipeline("feature-extraction", MODEL_ID, {
-      dtype: MODEL_DTYPE,
-      progress_callback: (event: unknown) => {
-        const e = event as { status?: string; file?: string; loaded?: number; total?: number };
-        if (e.status !== "progress" || !e.file || !options.onProgress) return;
-        files.set(e.file, { loaded: e.loaded ?? 0, total: e.total ?? 0 });
-        let loaded = 0;
-        let total = 0;
-        for (const f of files.values()) {
-          loaded += f.loaded;
-          total += f.total;
-        }
-        options.onProgress({ loaded, total });
-      },
-    });
-    await extractor.dispose();
+    const bytes = await fetchPinnedModel(modelDir(dataDir), options);
     options.signal?.throwIfAborted();
-  } catch (error) {
+    rmSync(marker, { force: true });
+    verified.delete(dataDir);
     appendLog(
       dataDir,
       "network.log",
-      `model download failed: ${error instanceof Error ? error.message : String(error)}`,
+      `model download done: ${MODEL_SOURCE} ${(bytes / 1024 / 1024).toFixed(1)} MB`,
     );
+  } catch (error) {
+    appendLog(dataDir, "network.log", `model download failed: ${downloadErrorSentence(error)}`);
     throw error;
-  } finally {
-    lib.env.allowRemoteModels = false;
-    lib.env.fetch = plainFetch;
   }
-  const dir = modelFilesDir(dataDir);
-  await writeModelManifestAsync(dataDir);
-  rmSync(join(dir, PARTIAL_FILE), { force: true });
-  verified.delete(dataDir);
-  const mb = (dirSizeBytes(dir) / 1024 / 1024).toFixed(1);
-  appendLog(dataDir, "network.log", `model download done: ${MODEL_SOURCE} ${mb} MB in ${dir}`);
 }

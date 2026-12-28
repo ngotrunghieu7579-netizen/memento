@@ -101,6 +101,32 @@ export async function ask(
     })
   )
     return { kind: "not_ready", why: "daily_limit", retryAt: localDay(new Date(), 1) };
+  const settingsChanged = () => {
+    const now = readAiChoice(store.dataDir);
+    return (
+      now.unreadable ||
+      now.ai.provider !== provider ||
+      now.ai.model !== model ||
+      (UPKEEP_TASKS.includes(input.task) &&
+        (now.ai.upkeep !== provider ||
+          now.ai.consentId !== ai.consentId ||
+          now.ai.sorting !== ai.sorting ||
+          now.ai.autonomous !== ai.autonomous))
+    );
+  };
+  // Credential lookup and contention on the SQLite write lock can take
+  // seconds. A grant revoked during either wait must prevent the send.
+  if (settingsChanged()) {
+    if (counted)
+      writeTx(store, () =>
+        store.db.prepare("delete from maintenance_reservation where id=?").run(ticket),
+      );
+    return {
+      kind: "not_ready",
+      why: UPKEEP_TASKS.includes(input.task) ? "upkeep_off" : "settings_unreadable",
+      retryAt: inMs(CHANGED_RETRY_MS),
+    };
+  }
   appendLog(
     store.dataDir,
     "network.log",
@@ -114,17 +140,7 @@ export async function ask(
     result = { kind: "failed", detail: `${PROVIDER_NAME[provider]} failed unexpectedly.` };
   }
   // An answer about settings that are no longer in use says nothing about the ones that are.
-  const now = readAiChoice(store.dataDir);
-  const changed =
-    now.unreadable ||
-    now.ai.provider !== provider ||
-    now.ai.model !== model ||
-    (UPKEEP_TASKS.includes(input.task) &&
-      (now.ai.upkeep !== provider ||
-        now.ai.consentId !== ai.consentId ||
-        now.ai.sorting !== ai.sorting ||
-        now.ai.autonomous !== ai.autonomous)) ||
-    (provider !== "claude-code" && readKey(provider) !== key);
+  const changed = settingsChanged() || (provider !== "claude-code" && readKey(provider) !== key);
   if (changed && result.kind === "not_ready")
     result = { ...result, retryAt: inMs(CHANGED_RETRY_MS) };
   writeTx(store, () => {

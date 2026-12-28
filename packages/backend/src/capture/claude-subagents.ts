@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, relative } from "node:path";
 import { type Store, writeTx } from "../db/open.js";
-import { isValidSessionId, resolveInside } from "../db/safe-ids.js";
+import { isValidSessionId, resolveInside, storedTranscript } from "../db/safe-ids.js";
 import { recordParent } from "../db/session-parent.js";
 import type { SessionRow } from "../db/session-rows.js";
 import { upsertCapturedSession } from "../db/session-writes.js";
@@ -65,11 +65,12 @@ function* candidates(store: Store, projects: string, root: string, source: strin
     const id = childId(root, agent);
     const file = join(folder, name);
     const stat = lstatSync(file, { throwIfNoEntry: false });
-    if (!stat?.isFile() || !stat.size) continue;
+    if (!stat?.isFile() || stat.nlink !== 1 || !stat.size) continue;
     const metadata = join(folder, `agent-${agent}.meta.json`);
     const meta = lstatSync(metadata, { throwIfNoEntry: false });
-    if (meta && !meta.isFile()) continue;
-    const dest = join(store.dataDir, "transcripts", `${id}.jsonl`);
+    if (meta && (!meta.isFile() || meta.nlink !== 1)) continue;
+    const dest = storedTranscript(store.dataDir, id, join("transcripts", `${id}.jsonl`));
+    if (!dest) continue;
     const saved = statSync(dest, { throwIfNoEntry: false });
     const changed =
       !saved ||
@@ -144,7 +145,7 @@ function captureChild(store: Store, root: SessionRow, c: Candidate, now: Date) {
     "\n";
   const temp = `${c.dest}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temp, content, { flag: "wx" });
+    writeFileSync(temp, content, { flag: "wx", mode: 0o600 });
     renameSync(temp, c.dest);
   } finally {
     try {

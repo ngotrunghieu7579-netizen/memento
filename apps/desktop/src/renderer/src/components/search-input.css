@@ -17,3 +17,12 @@ svg:has(+ input[data-native-search="inline"]) {
 input[data-native-search] ~ [data-search-clear] {
   display: none;
 }
+
+/* The native field masks the proxy. Keep a system-colour frame around the group
+   when a contrast theme is active and the keyboard is in this field. */
+@media (forced-colors: active) {
+  :root[data-platform="darwin"] :focus-within:has(> input[data-native-search="group"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

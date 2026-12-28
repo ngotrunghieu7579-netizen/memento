@@ -189,6 +189,11 @@ describe("a settings file that can't be read", () => {
     ["not JSON", (s) => config(s, "{ not json")],
     ["not an object", (s) => config(s, "[]")],
     ["an unknown provider", (s) => config(s, '{"ai":{"provider":"Anthropic"}}')],
+    [
+      "a grant without a provider",
+      (s) => config(s, '{"ai":{"upkeep":"claude-code","autonomous":true}}'),
+    ],
+    ["a foreign model without a provider", (s) => config(s, '{"ai":{"model":"other-model"}}')],
     ["ai that is not an object", (s) => config(s, '{"ai":"openai"}')],
     ["unreadable", (s) => mkdirSync(join(s.dataDir, "config.json"))],
   ];
@@ -214,6 +219,18 @@ describe("a settings file that can't be read", () => {
     const store = freshStore();
     config(store, '{"ai":{"provider":"nope"}}');
     expect(setAi(store, { provider: "claude-code", model: "haiku" }).notReady).toBeNull();
+  });
+
+  it("repairing a provider never revives stray maintenance consent", () => {
+    const store = freshStore();
+    config(store, '{"ai":{"provider":"unknown","upkeep":"claude-code","autonomous":true}}');
+    setAi(store, { provider: "claude-code", model: "haiku" });
+    expect(readConfig(store.dataDir).ai).toMatchObject({
+      upkeep: null,
+      sorting: false,
+      autonomous: false,
+    });
+    expect(upkeepOn(store.db)).toBe(false);
   });
 
   it("does not turn upkeep off or drop its queued jobs", () => {
@@ -407,6 +424,28 @@ describe("retries and timeouts, as in production", () => {
 });
 
 describe("guardedFetch and the abort signal", () => {
+  it("keeps the provider request at its original endpoint, including on HTTP redirect", async () => {
+    let requests = 0;
+    const server = createServer((req, res) => {
+      requests++;
+      req.resume();
+      if (req.url === "/provider") res.writeHead(307, { Location: "/other" });
+      res.end();
+    }).listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const guarded = guardedFetch(origin, ["x-api-key", "synthetic"]);
+      await expect(
+        guarded(`${origin}/provider`, { method: "POST", body: "test", redirect: "follow" }),
+      ).rejects.toThrow();
+      expect(requests).toBe(1);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
   it.each(["init", "request"])("passes the %s's signal to fetch itself", async (from) => {
     const send = vi.fn(async (_r: Request, _i?: RequestInit) => new Response());
     const guarded = guardedFetch("http://x.invalid", ["a", "b"], send as never);

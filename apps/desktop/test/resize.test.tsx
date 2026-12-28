@@ -304,6 +304,24 @@ describe("PaneSplitter measures the column a pane fills", () => {
 });
 
 describe("ResizeHandle", () => {
+  it("uses the release position when the final pointer move was coalesced, except on cancellation", () => {
+    render(<Harness />);
+    const edge = screen.getByRole("separator", { name: "Resize the test" });
+    edge.setPointerCapture = () => {};
+    fireEvent.pointerDown(edge, { button: 0, pointerId: 1, clientX: 500 });
+    fireEvent.pointerMove(edge, { pointerId: 1, clientX: 493 });
+    expect(readSize("test")).toBe(427);
+    fireEvent.pointerUp(edge, { pointerId: 2, clientX: 100 });
+    expect(readSize("test")).toBe(427);
+    fireEvent.pointerUp(edge, { pointerId: 1, clientX: 470 });
+    expect(readSize("test")).toBe(450);
+    expect(screen.getByRole("status").textContent).toBe("450");
+    fireEvent.pointerDown(edge, { button: 0, pointerId: 1, clientX: 470 });
+    fireEvent.pointerCancel(edge, { pointerId: 1, clientX: 0 });
+    expect(readSize("test")).toBe(450);
+    expect(document.documentElement.dataset.resizing).toBeUndefined();
+  });
+
   it("drags the left edge: moving left widens, within the limits", () => {
     render(<Harness />);
     const edge = screen.getByRole("separator", { name: "Resize the test" });

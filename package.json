@@ -9,16 +9,23 @@
   "scripts": {
     "dev": "pnpm --filter @kepler/backend build && pnpm --filter @kepler/desktop dev",
     "build": "pnpm --filter @kepler/backend build && pnpm --filter @kepler/desktop build",
-    "test": "pnpm -r --workspace-concurrency=1 test",
+    "test": "node --test scripts/ci/*.test.mjs && pnpm -r --workspace-concurrency=1 --no-bail test",
     "lint": "biome check .",
     "typecheck": "pnpm -r typecheck",
     "dist": "pnpm --filter @kepler/desktop dist",
     "dist:mac": "pnpm --filter @kepler/desktop dist:mac",
-    "textures": "node scripts/textures/fetch.mjs && node scripts/textures/process.mjs"
+    "textures": "node scripts/textures/fetch.mjs && node scripts/textures/process.mjs",
+    "test:essential": "pnpm --filter @kepler/desktop test:e2e smoke.spec.ts appearance.spec.ts connections.spec.ts handoffs.spec.ts skills.spec.ts skill-discovery.spec.ts session-titles.spec.ts mac.spec.ts mac-search.spec.ts",
+    "test:stress": "pnpm --filter @kepler/backend exec vitest run --config vitest.stress.config.ts",
+    "test:audit": "pnpm --filter @kepler/desktop exec playwright test -c playwright.audit.config.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
+    "@noble/hashes": "1.8.0",
     "@types/node": "24.19.4",
+    "@vitest/coverage-v8": "5.1.2",
+    "js-yaml": "4.3.2",
+    "semver": "7.8.6",
     "sharp": "0.35.6",
     "typescript": "7.0.2"
   }

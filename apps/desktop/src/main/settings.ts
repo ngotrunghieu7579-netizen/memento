@@ -2,8 +2,7 @@
 // the app owns `graphicsQuality`, `firstRunDone`, `onboarding`, `usagePing` and `usagePingLastSent`
 // (an old `appearance` key is ignored: appearance now lives in the local window profile); the back end owns `summarizer` and `backups`
 // and writes them itself (packages/backend/src/config.ts). A write here keeps every other key.
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { readSettingsText, updateConfigFile } from "@kepler/backend/config";
 
 /** The space's quality tier (space spec §11). Auto picks one from the measured frame time. */
 export type GraphicsQuality = "auto" | "high" | "balanced" | "low";
@@ -15,53 +14,16 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 /** For reading a setting: anything missing or broken gives an empty object, so the default is used. */
 function readConfig(dataDir: string): Record<string, unknown> {
   try {
-    const parsed: unknown = JSON.parse(readFileSync(join(dataDir, "config.json"), "utf8"));
+    const parsed: unknown = JSON.parse(readSettingsText(dataDir).replace(/^\uFEFF/, ""));
     return isObject(parsed) ? parsed : {};
   } catch {
     return {};
   }
 }
 
-/**
- * For changing a setting. A missing file is an empty object. A file that is there but is not a
- * JSON object is refused with a sentence the window shows: it may hold settings written by hand,
- * such as `summarizer.claudePath`, and replacing it would lose them.
- */
-function readForWrite(file: string): Record<string, unknown> {
-  let raw: string;
-  try {
-    raw = readFileSync(file, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw new Error(`Memento can't read ${file}, so it left it alone: ${(error as Error).message}`);
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    parsed = undefined;
-  }
-  if (!isObject(parsed)) {
-    throw new Error(
-      `${file} isn't a valid settings file, so Memento left it alone. Fix it or delete it, then try again.`,
-    );
-  }
-  return parsed;
-}
-
-/** Sets one key and keeps the rest. Written through a temporary file and a rename, like the back end's writes. */
+/** Both processes preserve the other owner's keys and use the same private, atomic writer. */
 function writeSetting(dataDir: string, key: string, value: unknown): void {
-  const file = join(dataDir, "config.json");
-  const config = { ...readForWrite(file), [key]: value };
-  mkdirSync(dataDir, { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  try {
-    writeFileSync(tmp, `${JSON.stringify(config, null, 2)}\n`);
-    renameSync(tmp, file);
-  } catch (error) {
-    rmSync(tmp, { force: true });
-    throw error;
-  }
+  updateConfigFile(dataDir, (config) => ({ ...config, [key]: value }));
 }
 
 export function readGraphicsQuality(dataDir: string): GraphicsQuality {

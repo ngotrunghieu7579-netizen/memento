@@ -1,7 +1,7 @@
 // The folder actions the window may ask of the shell: pick a folder to link, show a linked folder
 // in Explorer, and pick claude.exe when Kepler cannot find Claude Code. Nothing else is opened: no
 // URLs, no files, no programs.
-import { statSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { type BrowserWindow, dialog, shell } from "electron";
@@ -92,6 +92,15 @@ export async function openFolder(path: unknown): Promise<void> {
     throw new Error("Network folders can't be opened from here.");
   }
   if (!isOpenableFolder(path)) throw new Error("That folder isn't there any more.");
+  if (process.platform === "darwin") {
+    const folder = realpathSync(path);
+    // Launch Services opens app and workflow directories as programs. Reveal
+    // them in Finder instead, including through a linked project folder.
+    if (/\.(app|workflow|plugin|prefpane|bundle|scptd|action|service)$/i.test(folder)) {
+      shell.showItemInFolder(folder);
+      return;
+    }
+  }
   const failure = await shell.openPath(path);
   if (failure) throw new Error(failure);
 }

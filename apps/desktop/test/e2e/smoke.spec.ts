@@ -148,6 +148,12 @@ test("search, edit with history, every sheet, dark mode, quit: no console errors
   await settings.getByRole("searchbox", { name: "Search settings" }).fill("backup");
   await window.keyboard.press("Enter");
   await expect(settings.getByRole("heading", { name: "Backup", level: 2 })).toBeVisible();
+  await expect(settings.getByText(/include.*documents.*transcripts.*attachments/i)).toBeVisible();
+  await settings.getByRole("button", { name: "Back up now" }).click();
+  await expect(settings.getByText("Backed up.", { exact: true })).toBeVisible();
+  await expect(
+    settings.getByRole("button", { name: /^Restore the backup from/ }).first(),
+  ).toBeVisible();
   await closeSettings(window);
   if (!MAC) await expect(settings).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "All projects", level: 1 })).toBeVisible();

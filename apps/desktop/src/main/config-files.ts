@@ -13,24 +13,31 @@ import { isNetworkPath } from "./folders";
 const CONFIG_FILE_NAMES = new Set(["claude_desktop_config.json", "settings.json", ".claude.json"]);
 
 /** An existing local file with one of those names. Links are followed before the check. */
-export function isOpenableConfigFile(path: unknown): path is string {
+function configFile(path: unknown): string | null {
   if (typeof path !== "string" || path === "" || isNetworkPath(path) || !isAbsolute(path)) {
-    return false;
+    return null;
   }
   try {
     const real = realpathSync(path);
-    if (isNetworkPath(real)) return false;
-    return CONFIG_FILE_NAMES.has(basename(real).toLowerCase()) && statSync(real).isFile();
+    if (isNetworkPath(real)) return null;
+    return CONFIG_FILE_NAMES.has(basename(real).toLowerCase()) && statSync(real).isFile()
+      ? real
+      : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export function isOpenableConfigFile(path: unknown): path is string {
+  return configFile(path) !== null;
 }
 
 /** Opens the file in the program Windows uses for it. Throws, with a sentence for the person, when it can't. */
 export async function openConfigFile(path: unknown): Promise<void> {
-  if (!isOpenableConfigFile(path)) throw new Error("That settings file isn't there any more.");
+  const file = configFile(path);
+  if (!file) throw new Error("That settings file isn't there any more.");
   // Windows' own reason (an error number) means nothing to the person.
-  const failure = await shell.openPath(realpathSync(path));
+  const failure = await shell.openPath(file);
   if (failure) {
     throw new Error("Windows couldn't open that file.");
   }

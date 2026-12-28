@@ -498,10 +498,9 @@ describe("focus never falls to the page when the chip or Activity goes (B-I1)", 
     const user = userEvent.setup();
     renderIn(
       <>
-        <>
-          <SidebarTools />
-          <SidebarStatus />
-        </>
+        <SidebarTools />
+        <SidebarStatus />
+
         <EscCloses />
       </>,
     );

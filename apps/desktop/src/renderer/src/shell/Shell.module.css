@@ -36,7 +36,9 @@
   position: relative;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  /* Only the lists and reader scroll. Moving to a match in a long memory must
+     never scroll this frame and push the header and close button off screen. */
+  overflow: clip;
   margin: 8px 8px 8px 0;
   background: var(--panel);
   border: var(--line-width) solid var(--subtle-line);

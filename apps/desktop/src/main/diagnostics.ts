@@ -3,6 +3,7 @@
 // 50 log lines. Never memory text or titles; every path in the log lines is replaced, because a
 // document's path carries its project and its title.
 import { homedir, release } from "node:os";
+import { redactSecrets } from "@kepler/backend/logs";
 import type { HostState } from "./host";
 
 export const LOG_LINES = 50;
@@ -60,13 +61,14 @@ export interface DiagnosticsInput {
   extra?: string;
   logLines: string[];
   osRelease?: string;
+  platform?: NodeJS.Platform;
   /** Kepler's data folder, replaced wherever it appears. */
   dataDir?: string;
 }
 
 export function diagnosticsText(input: DiagnosticsInput): string {
   const roots: KnownRoots = { dataDir: input.dataDir };
-  const redact = (line: string) => redactPaths(line, roots);
+  const redact = (line: string) => redactPaths(redactSecrets(line), roots);
   const host =
     input.host.status === "failed"
       ? `failed (${input.host.problem.kind})${input.host.problem.detail ? `: ${redact(input.host.problem.detail)}` : ""}`
@@ -74,10 +76,10 @@ export function diagnosticsText(input: DiagnosticsInput): string {
   const lines = [
     "Memento diagnostics",
     `Memento version: ${input.version}${input.packaged ? "" : " (development build)"}`,
-    `Windows version: ${input.osRelease ?? release()}`,
+    `${(input.platform ?? process.platform) === "darwin" ? "macOS (Darwin kernel)" : "Windows version"}: ${input.osRelease ?? release()}`,
     `Back end: ${host}`,
   ];
-  const extra = input.extra?.trim();
+  const extra = input.extra?.slice(0, 8192).trim();
   if (extra) lines.push(...extra.split(/\r?\n/).map(redact));
   lines.push("", `Last ${LOG_LINES} log lines:`);
   const log = input.logLines.slice(-LOG_LINES).map(redact);

@@ -1,7 +1,8 @@
 import { createRequire } from "node:module";
-import { BrowserWindow, ipcMain, nativeTheme, systemPreferences, webContents } from "electron";
+import { BrowserWindow, nativeTheme, systemPreferences, webContents } from "electron";
 import type { SearchEvent, SearchRequest, SystemColors } from "../shared/native";
 import { isPanelName } from "../shared/panels";
+import { trustedIpc } from "./ipc";
 import type { AppLog } from "./log";
 import { appWindows, type createPanels } from "./panels";
 
@@ -50,7 +51,7 @@ export function installControls(
     log.write(`[controls] unavailable: ${(error as Error).message}`);
   }
   const colors = (): SystemColors | null => (controls ? JSON.parse(controls.colors()) : null);
-  ipcMain.handle("kepler:system-colors", colors);
+  trustedIpc.handle("kepler:system-colors", colors);
   const refresh = () => {
     const current = colors();
     if (current)
@@ -60,7 +61,7 @@ export function installControls(
   nativeTheme.on("updated", refresh);
 
   const observed = new WeakSet<BrowserWindow>();
-  ipcMain.handle("kepler:search", (event, request: unknown) => {
+  trustedIpc.handle("kepler:search", (event, request: unknown) => {
     if (!controls || !valid(request) || event.senderFrame !== event.sender.mainFrame) return false;
     const parent = BrowserWindow.fromWebContents(event.sender);
     if (!parent || parent.isDestroyed()) return false;

@@ -126,8 +126,8 @@ function serve(
             total: 2,
             nextOffset: null,
             statements: memories.map((id) => ({
-              text: "Evidence " + id,
-              sources: [{ id, title: "Memory " + id, version: 1 }],
+              text: `Evidence ${id}`,
+              sources: [{ id, title: `Memory ${id}`, version: 1 }],
               support: 1,
             })),
           },
@@ -223,7 +223,7 @@ async function openThesis(
 ) {
   await user.click(await screen.findByRole("button", { name: "Thesis" }));
   await user.click(screen.getByRole("button", { name: "Open project" }));
-  await screen.findByRole("heading", { name: "Thesis", level: 2 });
+  await screen.findByRole("heading", { name: "Thesis", level: 1 });
   if (tab === "Settings")
     await user.click(screen.getByRole("button", { name: "Project settings" }));
   else if (tab)
@@ -381,7 +381,7 @@ describe("the Projects overview", () => {
     renderSheet();
     await user.click(await screen.findByRole("button", { name: "About me" }));
     expect(shown().sheet).toBe("projects");
-    expect(await screen.findByRole("heading", { name: "You & General", level: 2 })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "You & General", level: 1 })).toBeTruthy();
     expect(screen.getAllByRole("tab").map((t) => t.getAttribute("aria-label"))).toEqual([
       "Sessions",
       "Knowledge",
@@ -403,7 +403,7 @@ describe("the Projects overview", () => {
 
   it("opens at the project the palette named", async () => {
     renderSheet({ sheetTarget: "thesis" });
-    expect(await screen.findByRole("heading", { name: "Thesis", level: 2 })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Thesis", level: 1 })).toBeTruthy();
   });
 
   it("renders through the shell's Projects slot", async () => {
@@ -660,12 +660,12 @@ describe("a project's page", () => {
     await user.type(field, "Dissertation{Enter}");
     await waitFor(() => expect(called("updateProject")).toHaveLength(1));
     expect(called("updateProject")[0]?.params).toEqual({ project: "thesis", name: "Dissertation" });
-    expect(await screen.findByRole("heading", { name: "Dissertation", level: 2 })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Dissertation", level: 1 })).toBeTruthy();
     // With nothing being edited, Esc is the window's again: back to the projects (UI-39), then
     // it closes the sheet.
     await user.keyboard("{Escape}");
     expect(shown().sheet).toBe("projects");
-    expect(screen.queryByRole("heading", { name: "Dissertation", level: 2 })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Dissertation", level: 1 })).toBeNull();
     await user.keyboard("{Escape}");
     expect(shown().sheet).toBeNull();
   });

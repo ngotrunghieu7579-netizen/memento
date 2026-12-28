@@ -199,16 +199,38 @@ test("Search, Settings and the notices are placed where the page has room for th
       .toBeLessThanOrEqual(1);
   };
 
+  // Showing the initial native panel can interrupt a pointer that entered
+  // the title bar while the main window was still being laid out.
+  const start = await panelPage(app, page, "memento-start");
+  await expect.poll(async () => (await place(start)).shown).toBe(true);
+  await fits(start);
   const compose = page.getByRole("button", { name: "New memory", exact: true }).first();
   await compose.hover();
+  // A click-through test window can receive pointerleave while the shortcut's
+  // hover delay is running. Keep the pointer over the button until both the
+  // hover state and the hint are present. Never force the CSS state.
+  await expect
+    .poll(
+      async () => {
+        if (!(await compose.evaluate((button) => button.matches(":hover")))) {
+          await compose.hover();
+          return false;
+        }
+        return compose.locator("kbd").isVisible();
+      },
+      { intervals: [50, 100] },
+    )
+    .toBe(true);
   await expect(compose.locator("kbd")).toBeVisible();
   await expect(compose.locator("kbd")).toHaveText("⌘ N");
   await expect(compose.locator("kbd")).toHaveCSS("font-size", "13px");
   await shot(page, "shortcut");
   await page.mouse.move(400, 200);
-  const start = await panelPage(app, page, "memento-start");
-  await expect.poll(async () => (await place(start)).shown).toBe(true);
-  await fits(start);
+  await expect(compose.locator("kbd")).toBeHidden();
+  await page.getByRole("button", { name: "Search everything", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(compose).toBeFocused();
+  await expect(compose.locator("kbd")).toBeVisible();
   const card = await place(start);
   expect(card.x + card.width).toBeLessThanOrEqual(card.room.width - 16);
   expect(card.y + card.height).toBeLessThanOrEqual(card.room.height - 16);

@@ -106,7 +106,12 @@ export async function restartClaudeDesktop(
   const exe = running[0]?.path as string;
   const launch = await deps.launcher(exe).catch(() => null);
   if (!launch) return { restarted: false, reason: "cant_start" };
-  for (const p of running) {
+  // Resolving an MSIX launcher can take seconds. Never use a stale PID if
+  // Desktop exited or the OS reassigned that PID to an unrelated client.
+  const live = await claudeDesktopProcesses(deps, env);
+  const remaining = running.filter((p) => live.some((q) => p.pid === q.pid && p.path === q.path));
+  if (!remaining.some((p) => p.path === exe)) return { restarted: false, reason: "not_running" };
+  for (const p of remaining) {
     try {
       await deps.kill(p.pid);
     } catch {
@@ -223,7 +228,7 @@ export function macDesktopProcessDeps(
 /**
  * The real process functions, for the installed app only. Refused (an empty list, so nothing is
  * ever ended) in a development build or a sandbox: without KEPLER_APP_EXE, or with Claude's folders
- * redirected (KEPLER_CLAUDE_HOME, KEPLER_DESKTOP_CONFIG), so a test window can never see or end the
+ * redirected (KEPLER_CLAUDE_HOME, KEPLER_CLAUDE_DATA_DIR, KEPLER_DESKTOP_CONFIG), so a test window can never see or end the
  * real Claude Desktop.
  */
 export function realDesktopProcessDeps(
@@ -233,13 +238,10 @@ export function realDesktopProcessDeps(
   const unsandboxed =
     Boolean(env.KEPLER_APP_EXE?.trim()) &&
     !env.KEPLER_CLAUDE_HOME?.trim() &&
+    !env.KEPLER_CLAUDE_DATA_DIR?.trim() &&
     !env.KEPLER_DESKTOP_CONFIG?.trim();
   if (platform === "darwin") return macDesktopProcessDeps(unsandboxed);
-  const allowed =
-    platform === "win32" &&
-    Boolean(env.KEPLER_APP_EXE?.trim()) &&
-    !env.KEPLER_CLAUDE_HOME?.trim() &&
-    !env.KEPLER_DESKTOP_CONFIG?.trim();
+  const allowed = platform === "win32" && unsandboxed;
   const powershell = (command: string, extraEnv: Env = {}) =>
     new Promise<string>((done) => {
       execFile(

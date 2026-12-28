@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +27,18 @@ describe("Open in editor", () => {
     expect(isOpenableDocument(doc, dataDir)).toBe(true);
     await openDocument(doc, dataDir);
     expect(spies.openPath).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses linked documents and a redirected projects root", async () => {
+    const linked = join(project, "linked.md");
+    linkSync(join(dataDir, "outside.md"), linked);
+    await expect(openDocument(linked, dataDir)).rejects.toThrow();
+    const other = join(dataDir, "workspace");
+    mkdirSync(other);
+    symlinkSync(join(dataDir, "projects"), join(other, "projects"), "junction");
+    const redirect = join(other, "projects", "thesis", "Plans", "v1.md");
+    await expect(openDocument(redirect, other)).rejects.toThrow();
+    expect(spies.openPath).not.toHaveBeenCalled();
   });
 
   it.each([

@@ -113,8 +113,15 @@ const MIGRATIONS: readonly Migration[] = [
   failedApproaches,
   m0031,
   (db) => {
-    if (!db.prepare("select 1 from pragma_table_info('session') where name='title_origin'").get())
-      db.exec(m0032);
+    const column = db
+      .prepare("select 1 from pragma_table_info('session') where name='title_origin'")
+      .get();
+    const view = db
+      .prepare("select 1 from sqlite_master where type='view' and name='session_display'")
+      .get();
+    // A preview with just the column still needs the repair jobs and display view.
+    if (!column) db.exec(m0032);
+    else if (!view) db.exec(m0032.replace("alter table session add column title_origin text;", ""));
   },
 ];
 

@@ -206,6 +206,9 @@ function attach(
       change(event.value.slice(0, input.maxLength < 0 ? undefined : input.maxLength));
       schedule();
     } else if (event.type === "focus") {
+      // ArrowDown or Tab can move to a result before AppKit acknowledges
+      // the previous request. Only an independent native action can move it back.
+      if (event.fromPage && doc.activeElement !== input) return blurred();
       nativeFocus = true;
       input.focus({ preventScroll: true });
     } else if (event.type === "blur") {

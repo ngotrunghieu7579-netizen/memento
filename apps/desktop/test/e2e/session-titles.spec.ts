@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { _electron, expect, test } from "@playwright/test";
-import { choose } from "./native-ui";
+import { choose, MAC } from "./native-ui";
 import { makeSandbox, seed } from "./seed";
 
 const appDir = resolve(__dirname, "../..");
@@ -69,6 +69,21 @@ test("upgrade recovers a clipboard title across session views and restarts", asy
         await expect(
           page.getByRole("tabpanel").getByText(title, { exact: true }).first(),
         ).toBeVisible();
+        // Capture what the app would copy without touching the user's system clipboard.
+        await page.evaluate(() => {
+          navigator.clipboard.writeText = async (value) => {
+            document.body.dataset.copied = value;
+          };
+        });
+        // Project rows offer Copy title on both systems. The global Sessions tree
+        // has a second, native context menu only on macOS.
+        await page
+          .getByRole("tabpanel")
+          .getByTitle(title, { exact: true })
+          .click({ button: "right" });
+        if (MAC) await choose(app, page, "Copy title");
+        else await page.getByRole("button", { name: "Copy title", exact: true }).click();
+        await expect(page.locator("body")).toHaveAttribute("data-copied", title);
         await nav.getByRole("button", { name: /^Sessions\b/ }).click();
         const row = page
           .getByRole("tree", { name: "Sessions" })
@@ -77,15 +92,12 @@ test("upgrade recovers a clipboard title across session views and restarts", asy
         await expect(row).toContainText(title);
         await row.click();
         await expect(page.getByRole("heading", { name: title })).toBeVisible();
-        // Capture what the app would copy without touching the user's system clipboard.
-        await page.evaluate(() => {
-          navigator.clipboard.writeText = async (value) => {
-            document.body.dataset.copied = value;
-          };
-        });
-        await row.click({ button: "right" });
-        await choose(app, page, "Copy title");
-        await expect(page.locator("body")).toHaveAttribute("data-copied", title);
+        if (MAC) {
+          await page.evaluate(() => document.body.removeAttribute("data-copied"));
+          await row.click({ button: "right" });
+          await choose(app, page, "Copy title");
+          await expect(page.locator("body")).toHaveAttribute("data-copied", title);
+        }
       } finally {
         await app.close();
       }

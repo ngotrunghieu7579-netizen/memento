@@ -26,6 +26,7 @@ export function contentSecurityPolicy({
     "media-src blob:",
     dev ? "connect-src 'self' ws: http://localhost:*" : "connect-src 'self'",
     "object-src 'none'",
+    "frame-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
     ...(meta ? [] : ["frame-ancestors 'none'"]),

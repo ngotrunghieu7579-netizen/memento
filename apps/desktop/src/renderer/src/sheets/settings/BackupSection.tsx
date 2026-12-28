@@ -124,9 +124,8 @@ function useRestore() {
 }
 
 /**
- * Backups of the database, restoring one, and exporting everything. A backup holds the memories,
- * projects, sessions and summaries only; the copy says so, so nobody counts on it for their
- * documents or transcripts. No file names or paths are shown: the list is by date.
+ * The list shows dates and database sizes. Assets are stored alongside each new
+ * database snapshot, so the file size alone is not the total space used.
  */
 export function BackupSection() {
   const backups = useBackups();
@@ -167,9 +166,7 @@ export function BackupSection() {
 
   return (
     <Section id="backup">
-      <p className={styles.intro}>
-        Backups include memories, projects and session records. {BACKUP_COPY.excludes}
-      </p>
+      <p className={styles.intro}>{BACKUP_COPY.scope}</p>
 
       <ReadError what="the backup settings" queries={[settings, backups]} />
       <Rows>
@@ -229,7 +226,8 @@ export function BackupSection() {
           {list.map((b) => (
             <li key={b.path}>
               <span className={styles.what}>
-                {formatWhen(b.time)} <span className={styles.size}>{megabytes(b.size)}</span>
+                {formatWhen(b.time)}{" "}
+                <span className={styles.size}>{megabytes(b.size)} database</span>
               </span>
               <button
                 type="button"

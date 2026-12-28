@@ -20,6 +20,23 @@ async function until(check: () => boolean, ms = 4_000): Promise<void> {
   while (!check() && Date.now() < end) await wait(25);
 }
 
+// fs.watch can return before the OS starts sending events, particularly
+// through FSEvents. Establish readiness with separate files. The actual skill
+// change below is sent exactly once and must produce exactly one report.
+async function waitForWatch(seen: string[], roots: Record<string, string>) {
+  const sources = Object.keys(roots);
+  const ready = () => sources.every((id) => seen.includes(id));
+  for (let i = 0; i < 10 && !ready(); i++) {
+    for (const [id, path] of Object.entries(roots)) {
+      if (!seen.includes(id)) writeFileSync(join(path, "ready.md"), String(i));
+    }
+    await until(ready, 400);
+  }
+  expect(seen).toEqual(expect.arrayContaining(sources));
+  await wait(400);
+  seen.length = 0;
+}
+
 describe("skill watcher", () => {
   it("ignores .in_use, .staging, .trash, node_modules and .git paths", () => {
     expect(skillEventCounts("design/SKILL.md")).toBe(true);
@@ -48,17 +65,7 @@ describe("skill watcher", () => {
       },
     });
     try {
-      // macOS may deliver the root creation late or miss writes made while the
-      // watcher starts. Probe only during setup and leave time for the debounce.
-      const ready = () => seen.includes("a") && seen.includes("b");
-      for (let i = 0; i < 10 && !ready(); i++) {
-        if (!seen.includes("a")) writeFileSync(join(a, "ready.md"), String(i));
-        if (!seen.includes("b")) writeFileSync(join(b, "ready.md"), String(i));
-        await until(ready, 400);
-      }
-      expect(seen).toEqual(expect.arrayContaining(["a", "b"]));
-      await wait(400);
-      seen.length = 0;
+      await waitForWatch(seen, { a, b });
 
       // Ignored: nothing may come of it.
       mkdirSync(join(a, ".in_use"), { recursive: true });
@@ -87,11 +94,7 @@ describe("skill watcher", () => {
     const real = join(base, "real");
     const linked = join(base, "linked");
     mkdirSync(real, { recursive: true });
-    try {
-      symlinkSync(real, linked, "junction");
-    } catch {
-      return; // this machine doesn't allow links
-    }
+    symlinkSync(real, linked, "junction");
     const seen: string[] = [];
     const stop = watchSkills({
       sources: () => [source("l", linked)],
@@ -100,9 +103,11 @@ describe("skill watcher", () => {
       onError: () => {},
     });
     try {
+      await waitForWatch(seen, { l: real });
       mkdirSync(join(real, "x"), { recursive: true });
       writeFileSync(join(real, "x", "SKILL.md"), "x");
       await until(() => seen.length > 0);
+      await wait(250);
       expect(seen).toEqual(["l"]);
     } finally {
       stop();
@@ -127,6 +132,35 @@ describe("skill watcher", () => {
       writeFileSync(join(dir, "plugins.json"), "{}");
       await until(() => discovered > 0);
       expect(discovered).toBe(1);
+    } finally {
+      stop();
+    }
+  });
+
+  it("discovers skills created before a new source was watched, once per source", async () => {
+    const root = tempRoot();
+    mkdirSync(join(root, "skill"));
+    writeFileSync(join(root, "skill", "SKILL.md"), "ready");
+    // Let macOS deliver the directory creation before attaching a watcher.
+    await wait(400);
+    const seen: string[] = [];
+    const roots: SkillSource[] = [];
+    const stop = watchSkills({
+      sources: () => roots,
+      debounceMs: 50,
+      onSource: (s) => seen.push(s.id),
+      onError: (e) => {
+        throw e;
+      },
+    });
+    try {
+      roots.push(source("ready", root));
+      stop.refresh();
+      await until(() => seen.length > 0, 1000);
+      expect(seen).toEqual(["ready"]);
+      stop.refresh();
+      await wait(250);
+      expect(seen).toEqual(["ready"]);
     } finally {
       stop();
     }

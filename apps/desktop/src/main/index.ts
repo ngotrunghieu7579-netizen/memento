@@ -3,17 +3,8 @@
 import { mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
-import {
-  app,
-  BrowserWindow,
-  clipboard,
-  dialog,
-  ipcMain,
-  Menu,
-  nativeTheme,
-  session,
-  shell,
-} from "electron";
+import { pathToFileURL } from "node:url";
+import { app, BrowserWindow, clipboard, dialog, Menu, nativeTheme, session, shell } from "electron";
 import appIcon from "../../build/icon.png?asset";
 import { openConfigFile } from "./config-files";
 import { contentSecurityPolicy } from "./csp";
@@ -25,6 +16,7 @@ import { isFolderPurpose, openFolder, pickClaudeExe, pickFolder } from "./folder
 import { createGlass, glassPath } from "./glass";
 import { applyAppMenu, denyPermissions, refuseWebviews } from "./hardening";
 import { type HostSupervisor, isFreshInstall, superviseHost } from "./host";
+import { registerPage, trustedIpc, trustedPage } from "./ipc";
 import { moveLegacyData } from "./legacy-data";
 import { createLog } from "./log";
 import { alertOptions, parseAlert } from "./native-alert";
@@ -123,8 +115,10 @@ function backendWrittenAt(hostEntry: string): number | undefined {
 
 function loadApp(win: BrowserWindow, hash?: string): void {
   const devUrl = process.env.ELECTRON_RENDERER_URL;
+  const entry = join(__dirname, "../renderer/index.html");
+  registerPage(win.webContents, dev && devUrl ? devUrl : pathToFileURL(entry).href);
   if (dev && devUrl) void win.loadURL(hash ? `${devUrl}#${hash}` : devUrl);
-  else void win.loadFile(join(__dirname, "../renderer/index.html"), hash ? { hash } : {});
+  else void win.loadFile(entry, hash ? { hash } : {});
 }
 
 /** Copy diagnostics (Settings → About, the recovery and crash screens): see diagnostics.ts. */
@@ -183,6 +177,7 @@ function createWindow(host: HostSupervisor): BrowserWindow {
   glass(win, 0, "sidebar");
   win.once("ready-to-show", () => win.show());
   win.webContents.on("did-finish-load", () => {
+    if (!trustedPage(win.webContents)) return;
     host.connect(win);
     win.webContents.send("kepler:host-state", host.state());
     void runDevChecks(win);
@@ -232,7 +227,7 @@ app.whenReady().then(async () => {
       log,
     );
   // The renderer sends its saved choice before first paint.
-  ipcMain.on("kepler:appearance", (event, theme: unknown, scale: unknown) => {
+  trustedIpc.on("kepler:appearance", (event, theme: unknown, scale: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || (theme !== "light" && theme !== "dark" && theme !== "system")) return;
     if (typeof scale !== "number" || !Number.isInteger(scale) || scale < 80 || scale > 150) return;
@@ -260,7 +255,7 @@ app.whenReady().then(async () => {
   });
 
   // The Mac's own menus and alerts; on Windows the page draws its own and never asks.
-  ipcMain.handle("kepler:menu", (event, value: unknown) => {
+  trustedIpc.handle("kepler:menu", (event, value: unknown) => {
     const request = parseMenu(value);
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return null;
@@ -271,12 +266,14 @@ app.whenReady().then(async () => {
       win.webContents.getZoomFactor(),
     );
   });
-  ipcMain.handle("kepler:panel", (event, value: unknown) => {
+  trustedIpc.handle("kepler:panel", (event, value: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win) panels.place(win, value);
   });
-  ipcMain.handle("kepler:focus", (event) => BrowserWindow.fromWebContents(event.sender)?.focus());
-  ipcMain.handle("kepler:alert", async (event, value: unknown) => {
+  trustedIpc.handle("kepler:focus", (event) =>
+    BrowserWindow.fromWebContents(event.sender)?.focus(),
+  );
+  trustedIpc.handle("kepler:alert", async (event, value: unknown) => {
     const request = parseAlert(value);
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return request.buttons.length - 1;
@@ -284,25 +281,25 @@ app.whenReady().then(async () => {
       .response;
   });
 
-  ipcMain.handle("kepler:graphics:get", () => readGraphicsQuality(paths.dataDir));
-  ipcMain.handle("kepler:graphics:set", (_event, value: unknown) => {
+  trustedIpc.handle("kepler:graphics:get", () => readGraphicsQuality(paths.dataDir));
+  trustedIpc.handle("kepler:graphics:set", (_event, value: unknown) => {
     if (!isGraphicsQuality(value)) throw new Error("Unknown graphics quality");
     writeGraphicsQuality(paths.dataDir, value);
   });
 
-  ipcMain.handle("kepler:first-run:get", () => readFirstRunDone(paths.dataDir));
-  ipcMain.handle("kepler:first-run:set", () => writeFirstRunDone(paths.dataDir));
+  trustedIpc.handle("kepler:first-run:get", () => readFirstRunDone(paths.dataDir));
+  trustedIpc.handle("kepler:first-run:set", () => writeFirstRunDone(paths.dataDir));
 
   // The onboarding's own small object in config.json: when setup ended, the Get started card.
-  ipcMain.handle("kepler:onboarding:get", () => readOnboarding(paths.dataDir));
-  ipcMain.handle("kepler:onboarding:set", (_event, patch: unknown) => {
+  trustedIpc.handle("kepler:onboarding:get", () => readOnboarding(paths.dataDir));
+  trustedIpc.handle("kepler:onboarding:set", (_event, patch: unknown) => {
     if (!isOnboardingPatch(patch)) throw new Error("Unknown onboarding setting");
     return writeOnboarding(paths.dataDir, patch);
   });
 
   // What Settings shows: the version (package.json) and where things are on disk. The logs folder
   // is made here, so Open log folder works before anything was logged.
-  ipcMain.handle("kepler:app:info", () => {
+  trustedIpc.handle("kepler:app:info", () => {
     try {
       mkdirSync(log.dir, { recursive: true });
     } catch {
@@ -311,7 +308,7 @@ app.whenReady().then(async () => {
     return { version: app.getVersion(), dataDir: paths.dataDir, logsDir: log.dir };
   });
 
-  ipcMain.handle("kepler:handoff:pick", async (_event, folder: unknown) => {
+  trustedIpc.handle("kepler:handoff:pick", async (_event, folder: unknown) => {
     const result = await dialog.showOpenDialog({
       title: folder === true ? "Choose a folder for Handoffs" : "Choose a file for Handoffs",
       properties: [folder === true ? "openDirectory" : "openFile"],
@@ -321,25 +318,25 @@ app.whenReady().then(async () => {
     if (!path || /^[\\/]{2}/.test(path)) throw new Error("Choose a local path.");
     return path;
   });
-  ipcMain.handle("kepler:folder:pick", (event, purpose: unknown) =>
+  trustedIpc.handle("kepler:folder:pick", (event, purpose: unknown) =>
     pickFolder(askingWindow(event), isFolderPurpose(purpose) ? purpose : "link"),
   );
-  ipcMain.handle("kepler:claude:pick", (event) => pickClaudeExe(askingWindow(event)));
-  ipcMain.handle("kepler:folder:open", (_event, path: unknown) => openFolder(path));
-  ipcMain.handle("kepler:document:open", (_event, path: unknown) =>
+  trustedIpc.handle("kepler:claude:pick", (event) => pickClaudeExe(askingWindow(event)));
+  trustedIpc.handle("kepler:folder:open", (_event, path: unknown) => openFolder(path));
+  trustedIpc.handle("kepler:document:open", (_event, path: unknown) =>
     openDocument(path, paths.dataDir),
   );
   // Open the file, for one of Claude's settings files that can't be read (area 1).
-  ipcMain.handle("kepler:config-file:open", (_event, path: unknown) => openConfigFile(path));
+  trustedIpc.handle("kepler:config-file:open", (_event, path: unknown) => openConfigFile(path));
 
   // The back end's state for the recovery screen, its Try again, and Copy diagnostics.
-  ipcMain.handle("kepler:host:state", () => host?.state() ?? { status: "starting" });
-  ipcMain.handle("kepler:host:retry", () => host?.retry());
-  ipcMain.handle("kepler:diagnostics:copy", (_event, extra: unknown) =>
+  trustedIpc.handle("kepler:host:state", () => host?.state() ?? { status: "starting" });
+  trustedIpc.handle("kepler:host:retry", () => host?.retry());
+  trustedIpc.handle("kepler:diagnostics:copy", (_event, extra: unknown) =>
     copyDiagnostics(typeof extra === "string" ? extra.slice(0, 4000) : undefined),
   );
   // The crash screen's Reload: main loads the app's page again (the page can't navigate itself).
-  ipcMain.handle("kepler:window:reload", (event) => {
+  trustedIpc.handle("kepler:window:reload", (event) => {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (win) loadApp(win);
   });
@@ -362,8 +359,8 @@ app.whenReady().then(async () => {
     platform: process.platform,
     packaged: app.isPackaged,
   });
-  ipcMain.handle("kepler:usage-ping:get", () => readUsagePing(paths.dataDir).enabled);
-  ipcMain.handle("kepler:usage-ping:set", (_event, value: unknown) => {
+  trustedIpc.handle("kepler:usage-ping:get", () => readUsagePing(paths.dataDir).enabled);
+  trustedIpc.handle("kepler:usage-ping:set", (_event, value: unknown) => {
     if (typeof value !== "boolean") throw new Error("The usage count setting must be on or off");
     writeUsagePing(paths.dataDir, value);
     if (value) usagePing.nudge();

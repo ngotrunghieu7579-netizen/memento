@@ -4,6 +4,11 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { isDeepStrictEqual } from "node:util";
+import {
+  InitializeResultSchema,
+  SUPPORTED_PROTOCOL_VERSIONS,
+} from "@modelcontextprotocol/sdk/types.js";
 import { killTree } from "../summarize/run-claude.js";
 import type { ConfigAgent } from "../types.js";
 import { readAgentEntry } from "./agents.js";
@@ -27,6 +32,8 @@ export type VerifyResult = { ok: true } | { ok: false; code: VerifyCode; detail:
 export const VERIFY_TIMEOUT_MS = 15_000;
 
 export interface VerifyOptions {
+  /** The command the desktop just planned. Reject changed client settings before spawning. */
+  expected?: McpCommand;
   timeoutMs?: number;
   /** The environment the client itself has; the entry's env goes on top. Default: this process's. */
   baseEnv?: Env;
@@ -34,6 +41,40 @@ export interface VerifyOptions {
   spawnChild?: typeof spawn;
   /** For tests: ends the child's process tree instead of `killTree`. */
   killTree?: (child: ChildProcess) => void;
+}
+
+function matchesPlan(cmd: McpCommand, expected: McpCommand) {
+  // The key is generated when applying the plan. It cannot change which
+  // executable, module or workspace the read-only verification uses.
+  const { KEPLER_HANDOFF_KEY: key, ...env } = cmd.env ?? {};
+  return (
+    cmd.command === expected.command &&
+    isDeepStrictEqual(cmd.args, expected.args) &&
+    (key === undefined || /^kh1_[0-9a-f]{64}$/.test(key)) &&
+    isDeepStrictEqual(env, expected.env ?? {})
+  );
+}
+
+function validStats(result: unknown) {
+  if (!isPlainObject(result) || result.isError || !Array.isArray(result.content)) return false;
+  const [block] = result.content;
+  if (!isPlainObject(block) || block.type !== "text" || typeof block.text !== "string")
+    return false;
+  try {
+    const stats = JSON.parse(block.text);
+    const count = (value: unknown) =>
+      typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+    return (
+      isPlainObject(stats) &&
+      isPlainObject(stats.memories) &&
+      count(stats.memories.active) &&
+      isPlainObject(stats.sessions) &&
+      count(stats.sessions.active) &&
+      Array.isArray(stats.projects)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** The programs and scripts a command names by absolute path that don't exist. */
@@ -49,12 +90,19 @@ function missingFiles(cmd: McpCommand): string[] {
 export function verifyMcpCommand(
   cmd: McpCommand,
   {
+    expected,
     timeoutMs = VERIFY_TIMEOUT_MS,
     baseEnv = process.env,
     spawnChild = spawn,
     killTree: endTree = killTree,
   }: VerifyOptions = {},
 ): Promise<VerifyResult> {
+  if (expected && !matchesPlan(cmd, expected))
+    return Promise.resolve({
+      ok: false,
+      code: "verify_failed",
+      detail: "The connection settings changed before verification.",
+    });
   const missing = missingFiles(cmd);
   if (missing.length > 0)
     return Promise.resolve({
@@ -64,7 +112,8 @@ export function verifyMcpCommand(
     });
   return new Promise((done) => {
     let finished = false;
-    let stderr = "";
+    let initialized = false;
+    let received = 0;
     let child: ReturnType<typeof spawn>;
     const finish = (result: VerifyResult) => {
       if (finished) return;
@@ -94,7 +143,7 @@ export function verifyMcpCommand(
     // listener that is an uncaught exception in the host. The close handler reports the failure.
     child.stdin?.on("error", () => {});
     const timer = setTimeout(
-      () => finish({ ok: false, code: "verify_timeout", detail: stderr.slice(0, 2000) }),
+      () => finish({ ok: false, code: "verify_timeout", detail: "No complete MCP response." }),
       timeoutMs,
     );
     const send = (message: unknown) => {
@@ -104,9 +153,18 @@ export function verifyMcpCommand(
         // The close handler reports it.
       }
     };
+    const invalid = () =>
+      finish({
+        ok: false,
+        code: "verify_failed",
+        detail: "Invalid response to the MCP connection check.",
+      });
     let buffer = "";
     child.stdout?.setEncoding("utf8");
     child.stdout?.on("data", (chunk: string) => {
+      if (finished) return;
+      received += Buffer.byteLength(chunk);
+      if (received > 8 * 1024 * 1024) return invalid();
       buffer += chunk;
       let newline = buffer.indexOf("\n");
       while (newline >= 0) {
@@ -114,17 +172,29 @@ export function verifyMcpCommand(
         buffer = buffer.slice(newline + 1);
         newline = buffer.indexOf("\n");
         if (!line) continue;
-        let message: { id?: unknown; result?: unknown; error?: unknown };
+        let message: unknown;
         try {
           message = JSON.parse(line);
         } catch {
-          continue; // not protocol: the client would choke on it too, but the answer may still come
+          return invalid();
         }
-        if (message.id === 1) {
-          if (message.error || !message.result) {
-            finish({ ok: false, code: "verify_failed", detail: JSON.stringify(message.error) });
-            return;
-          }
+        if (!isPlainObject(message) || message.jsonrpc !== "2.0") return invalid();
+        if ("error" in message) return invalid();
+        if ("method" in message) {
+          if (typeof message.method === "string" && !("id" in message) && !("result" in message))
+            continue;
+          return invalid();
+        }
+        if (message.id === 1 && !initialized) {
+          const result = InitializeResultSchema.safeParse(message.result);
+          if (
+            !result.success ||
+            !SUPPORTED_PROTOCOL_VERSIONS.includes(result.data.protocolVersion) ||
+            !result.data.capabilities.tools ||
+            result.data.serverInfo.name !== "kepler"
+          )
+            return invalid();
+          initialized = true;
           send({ jsonrpc: "2.0", method: "notifications/initialized" });
           send({
             jsonrpc: "2.0",
@@ -132,23 +202,14 @@ export function verifyMcpCommand(
             method: "tools/call",
             params: { name: "memory_stats", arguments: {} },
           });
-        } else if (message.id === 2) {
-          const result = message.result as { isError?: boolean } | undefined;
-          if (message.error || !result || result.isError) {
-            finish({
-              ok: false,
-              code: "verify_failed",
-              detail: JSON.stringify(message.error ?? message.result).slice(0, 2000),
-            });
-          } else finish({ ok: true });
+        } else if (message.id === 2 && initialized && validStats(message.result)) {
+          finish({ ok: true });
           return;
-        }
+        } else return invalid();
       }
     });
-    child.stderr?.setEncoding("utf8");
-    child.stderr?.on("data", (d: string) => {
-      if (stderr.length < 20_000) stderr += d;
-    });
+    // Drain without retaining output. A failed child may print secrets or user data.
+    child.stderr?.resume();
     child.on("error", (error) =>
       finish({ ok: false, code: "verify_failed", detail: error.message }),
     );
@@ -156,7 +217,7 @@ export function verifyMcpCommand(
       finish({
         ok: false,
         code: "verify_failed",
-        detail: `exited with ${code} before answering. ${stderr.slice(0, 2000)}`,
+        detail: `exited with ${code} before answering.`,
       }),
     );
     send({

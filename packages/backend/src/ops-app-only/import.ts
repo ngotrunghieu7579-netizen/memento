@@ -1,8 +1,7 @@
 // The app's Import history and "What leaves this PC" sections. App-only (the MCP server never
 // imports this folder): Claude does not start imports or read the network log.
 // The import logic itself is shared with `kepler import` in import/backlog.ts.
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+
 import { z } from "zod";
 import { getMeta } from "../db/meta.js";
 import type { Store } from "../db/open.js";
@@ -15,6 +14,7 @@ import {
   queueBacklog,
   type ScanOptions,
 } from "../import/backlog.js";
+import { readLog } from "../logs.js";
 
 export interface ImportStatus {
   /** When the transcript sweep last ran, or null if it never has. */
@@ -96,14 +96,8 @@ export function outboundLog(
   raw: OutboundLogInput = {},
 ): OutboundEntry[] {
   const limit = outboundLogInput.parse(raw).limit ?? DEFAULT_OUTBOUND;
-  let text: string;
-  try {
-    text = readFileSync(join(store.dataDir, "logs", "network.log"), "utf8");
-  } catch {
-    return [];
-  }
   const entries: OutboundEntry[] = [];
-  const lines = text.split(/\r?\n/);
+  const lines = readLog(store.dataDir, "network.log");
   for (let i = lines.length - 1; i >= 0 && entries.length < limit; i--) {
     const m = /^(\d{4}-\d\d-\d\dT[\d:.]+Z) (.+)$/.exec(lines[i] as string);
     if (m) entries.push({ time: m[1] as string, text: m[2] as string });

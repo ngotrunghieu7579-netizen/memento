@@ -5,10 +5,12 @@ import { EventEmitter } from "node:events";
 import {
   chmodSync,
   existsSync,
+  linkSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
@@ -225,6 +227,30 @@ describe("locked files and kept backups (CF-8, CF-30)", () => {
     },
   );
 
+  it("does not replace settings changed during a pending connect", async () => {
+    const dir = freshDataDir();
+    const path = join(dir, "config.json");
+    writeFileSync(path, "{}");
+    const task = writeFileForTest(change(path), NOW);
+    writeFileSync(path, '{"other":true}');
+    await expect(task).rejects.toMatchObject({ code: "config_changed" });
+    expect(readFileSync(path, "utf8")).toBe('{"other":true}');
+    expect(readdirSync(dir)).toEqual(["config.json"]);
+  });
+
+  it("never writes through a leftover staging file and keeps its backup private", async () => {
+    const dir = freshDataDir();
+    const path = join(dir, "config.json");
+    const other = join(dir, "other");
+    writeFileSync(other, "untouched");
+    linkSync(other, `${path}.kepler-tmp-${process.pid}`);
+    writeFileSync(path, "{}");
+    if (process.platform !== "win32") chmodSync(path, 0o644);
+    const backup = await writeFileForTest(change(path), NOW);
+    expect(readFileSync(other, "utf8")).toBe("untouched");
+    if (process.platform !== "win32") expect(statSync(backup as string).mode & 0o077).toBe(0);
+  });
+
   it("a write keeps a backup of the old file", async () => {
     const dir = freshDataDir();
     const path = join(dir, "config.json");
@@ -248,11 +274,13 @@ describe("locked files and kept backups (CF-8, CF-30)", () => {
     ];
     for (const n of names) writeFileSync(join(dir, n), "{}");
     writeFileSync(join(dir, "other.json.kepler-backup-20261201-100000"), "{}");
+    writeFileSync(join(dir, "settings.json.kepler-backup-000-personal"), "kept by user");
     pruneBackups(path);
     expect(readdirSync(dir).sort()).toEqual(
       [
         "other.json.kepler-backup-20261201-100000",
         "settings.json",
+        "settings.json.kepler-backup-000-personal",
         "settings.json.kepler-backup-20261203-100000",
         "settings.json.kepler-backup-20261203-100000-10",
         "settings.json.kepler-backup-20261203-100000-2",
@@ -319,6 +347,117 @@ describe("the check after connecting (CF-3)", () => {
       { timeoutMs: 500 },
     );
     expect(result).toMatchObject({ ok: false, code: "verify_timeout" });
+  });
+
+  const initialized = {
+    jsonrpc: "2.0",
+    id: 1,
+    result: {
+      protocolVersion: "2025-06-18",
+      capabilities: { tools: {} },
+      serverInfo: { name: "kepler", version: "0.0.0" },
+    },
+  };
+  const statsReply = (active = 0) => ({
+    jsonrpc: "2.0",
+    id: 2,
+    result: {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ memories: { active }, sessions: { active: 0 }, projects: [] }),
+        },
+      ],
+    },
+  });
+  it.each([
+    ["out of order", [statsReply()]],
+    ["missing stats", [initialized, { jsonrpc: "2.0", id: 2, result: {} }]],
+    [
+      "unexpected stats content",
+      [initialized, { jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: "{}" }] } }],
+    ],
+    ["bad JSON-RPC", [initialized, { jsonrpc: "2.0", id: 2 }]],
+    [
+      "unrecognized protocol",
+      [
+        { ...initialized, result: { ...initialized.result, protocolVersion: "unsupported" } },
+        statsReply(),
+      ],
+    ],
+    [
+      "missing tool capability",
+      [{ ...initialized, result: { ...initialized.result, capabilities: {} } }, statsReply()],
+    ],
+    ["negative counts", [initialized, statsReply(-1)]],
+    [
+      "request masquerading as a stats reply",
+      [initialized, { ...statsReply(), method: "tools/call" }],
+    ],
+    ["non-object", [null]],
+    ["private error", [{ jsonrpc: "2.0", id: 1, error: { message: "private fixture content" } }]],
+  ] as const)(
+    "fails safely for %s replies without recording their contents",
+    async (_case, replies) => {
+      const child = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+        exitCode: null,
+        signalCode: null,
+      });
+      const check = verifyMcpCommand(
+        { command: "test-only", args: [] },
+        { spawnChild: () => child as never, killTree: () => {}, timeoutMs: 250 },
+      );
+      child.stderr.write("private fixture content");
+      for (const reply of replies) child.stdout.write(`${JSON.stringify(reply)}\n`);
+      child.emit("close", 1);
+      const result = await check;
+      expect(result).toMatchObject({ ok: false, code: "verify_failed" });
+      expect(JSON.stringify(result)).not.toContain("private fixture content");
+    },
+  );
+
+  it("stops a process sending an endless line without waiting for the timeout", async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(),
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      exitCode: null,
+      signalCode: null,
+    });
+    const end = vi.fn();
+    const check = verifyMcpCommand(
+      { command: "test-only", args: [] },
+      { spawnChild: () => child as never, killTree: end, timeoutMs: 250 },
+    );
+    for (let i = 0; i < 129; i++) child.stdout.write("a".repeat(65536));
+    expect(await check).toMatchObject({ ok: false, code: "verify_failed" });
+    expect(end).toHaveBeenCalledOnce();
+  });
+
+  it("checks the app's planned command and environment before starting the process", async () => {
+    const spawnChild = vi.fn(() => {
+      throw new Error("should not run");
+    });
+    const expected = {
+      command: process.execPath,
+      args: [KEPLER_JS, "mcp"],
+      env: { KEPLER_CLIENT: "zed", KEPLER_DATA_DIR: freshDataDir() },
+    };
+    for (const cmd of [
+      { ...expected, command: "unexpected" },
+      { ...expected, args: ["different"] },
+      { ...expected, env: { ...expected.env, UNEXPECTED: "fixture" } },
+      { ...expected, env: { ...expected.env, KEPLER_DATA_DIR: freshDataDir() } },
+    ]) {
+      expect(await verifyMcpCommand(cmd, { expected, spawnChild })).toMatchObject({
+        ok: false,
+        code: "verify_failed",
+      });
+    }
+    expect(spawnChild).not.toHaveBeenCalled();
   });
 
   it("Kepler's own MCP server answers the handshake and memory_stats", async () => {
@@ -432,6 +571,20 @@ describe("the one tap: createConnectRunner", () => {
     });
   });
 
+  it("pins the Desktop verification to the planned command even when the file changes before the check", async () => {
+    const r = runner({
+      verify: {},
+      onChange(run) {
+        if (run.clients[0]?.step === "verify") {
+          const config = JSON.parse(readFileSync(s.desktop, "utf8"));
+          config.mcpServers.kepler.env.KEPLER_CLIENT = "unexpected";
+          writeFileSync(s.desktop, JSON.stringify(config));
+        }
+      },
+    });
+    r.start({ clients: ["claude-desktop"] });
+    expect((await r.settled())?.clients[0]?.failure?.code).toBe("verify_failed");
+  });
   it("a check that fails is not connected, and the status says out of date", async () => {
     const r = runner({
       verify: {

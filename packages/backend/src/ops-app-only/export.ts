@@ -1,11 +1,13 @@
 // Export everything: one Markdown file per memory, and kepler-export.json with all of it.
 // App-only (the MCP server never imports this folder).
-import { mkdirSync, writeFileSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, parse, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { Store } from "../db/open.js";
 import { KeplerError } from "../errors.js";
 import { plainError } from "../plain-errors.js";
+import { macSystemPath } from "../references/canonical.js";
 
 export const exportInput = z.object({ dir: z.string().trim().min(1) });
 export type ExportInput = z.input<typeof exportInput>;
@@ -85,7 +87,7 @@ export function exportEverything(store: Store, raw: ExportInput): { files: numbe
   if (!isAbsolute(dir))
     throw new KeplerError("invalid", "Choose a full folder path to export into.");
   try {
-    return writeExport(store, dir);
+    return writeExport(store, macSystemPath(resolve(dir)));
   } catch (error) {
     // A folder Windows won't let Kepler write, a full disk: one sentence naming the chosen folder
     // (A-I3). The raw error rides along as `cause`, for the host's log.
@@ -95,8 +97,7 @@ export function exportEverything(store: Store, raw: ExportInput): { files: numbe
   }
 }
 
-function writeExport(store: Store, dir: string): { files: number } {
-  mkdirSync(dir, { recursive: true });
+function readExport(store: Store) {
   const { db } = store;
 
   const memories = db
@@ -106,24 +107,16 @@ function writeExport(store: Store, dir: string): { files: number } {
     )
     .all() as MemoryRow[];
 
-  const used = new Set<string>();
-  let files = 0;
-  for (const m of memories) {
-    if (m.archived === 1) continue;
-    const base = `${fileSlug(m.title)}-${m.id.replace(/[^A-Za-z0-9]/g, "").slice(0, 8)}`;
-    let name = `${base}.md`;
-    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}-${n}.md`;
-    used.add(name.toLowerCase());
-    writeFileSync(join(dir, name), markdownOf(m), "utf8");
-    files++;
-  }
-
   const rows = (sql: string) => db.prepare(sql).all();
   const versions = db.prepare("select * from memory_version order by memory_id, version").all() as {
     memory_id: string;
   }[];
   const byMemory = new Map<string, unknown[]>();
-  for (const v of versions) byMemory.set(v.memory_id, [...(byMemory.get(v.memory_id) ?? []), v]);
+  for (const v of versions) {
+    const group = byMemory.get(v.memory_id);
+    if (group) group.push(v);
+    else byMemory.set(v.memory_id, [v]);
+  }
 
   const everything = {
     app: "kepler",
@@ -151,6 +144,53 @@ function writeExport(store: Store, dir: string): { files: number } {
        from document d left join project p on p.id = d.project_id order by p.slug, d.path`,
     ),
   };
-  writeFileSync(join(dir, EXPORT_JSON), `${JSON.stringify(everything, null, 2)}\n`, "utf8");
-  return { files: files + 1 };
+  return { memories, everything };
+}
+
+function refuseLink(): never {
+  throw new KeplerError("denied", "Choose a local export folder without linked files or folders.");
+}
+
+function writeExport(store: Store, dir: string): { files: number } {
+  // Check existing ancestors *before* mkdir creates a folder beyond a link.
+  const root = parse(dir).root;
+  let folder = root;
+  for (const part of dir.slice(root.length).split(sep)) {
+    folder = join(folder, part);
+    const info = lstatSync(folder, { throwIfNoEntry: false });
+    if (!info) break;
+    if (info.isSymbolicLink()) refuseLink();
+  }
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // Take all reads from one consistent SQLite snapshot. Do not retain the
+  // transaction while writing a large export to a slower disk.
+  const { memories, everything } = store.db.transaction(() => readExport(store))();
+  const used = new Set<string>();
+  const files = new Map<string, MemoryRow>();
+  for (const m of memories) {
+    if (m.archived === 1) continue;
+    const base = `${fileSlug(m.title)}-${m.id.replace(/[^A-Za-z0-9]/g, "").slice(0, 8)}`;
+    let name = `${base}.md`;
+    for (let n = 2; used.has(name.toLowerCase()); n++) name = `${base}-${n}.md`;
+    used.add(name.toLowerCase());
+    files.set(name, m);
+  }
+
+  for (const name of [EXPORT_JSON, ...files.keys()]) {
+    const item = lstatSync(join(dir, name), { throwIfNoEntry: false });
+    if (item && (!item.isFile() || item.nlink !== 1)) refuseLink();
+  }
+  // Replace only completed files, never truncate a previous export on ENOSPC.
+  const publish = (name: string, text: string) => {
+    const temp = join(dir, `.memento-${randomUUID()}.tmp`);
+    try {
+      writeFileSync(temp, text, { flag: "wx", mode: 0o600, flush: name === EXPORT_JSON });
+      renameSync(temp, join(dir, name));
+    } finally {
+      rmSync(temp, { force: true });
+    }
+  };
+  for (const [name, m] of files) publish(name, markdownOf(m));
+  publish(EXPORT_JSON, `${JSON.stringify(everything, null, 2)}\n`);
+  return { files: files.size + 1 };
 }
