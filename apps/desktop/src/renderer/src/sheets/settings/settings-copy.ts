@@ -175,7 +175,7 @@ export const OUTBOUND_COPY = {
   },
   usage: {
     title: "Usage count",
-    help: "Off unless you turn it on in Updates. Then, once a day, only the app version and the system. No ID.",
+    help: "Optional daily report of version, system and first activity this week and month. The first report distinguishes new and existing installs. No ID or library content.",
   },
   recentTitle: "Recent calls",
   nothing: `Nothing has left ${W.machine} yet`,
@@ -185,7 +185,8 @@ export const UPDATES_COPY = {
   title: "Updates",
   idle: "Not checked yet",
   usageTitle: "Anonymous usage count",
-  usageHelp: "App version and system only, once a day. No ID.",
+  usageHelp:
+    "Count active installs daily using version, system and first activity this week and month. The first report marks a new or existing install. No ID or library content.",
 };
 
 export const ABOUT_COPY = {

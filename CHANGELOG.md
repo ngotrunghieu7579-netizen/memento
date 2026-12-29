@@ -10,6 +10,7 @@ those headings into coloured tags. A tag with no section here makes no release.
 
 ### Changed
 
+- Choose whether to help count active installations during setup or after upgrading. Reporting stays off until you allow it. The daily report adds first activity this week and month, and distinguishes new from existing installations on the first report. Change your choice in Settings → Updates.
 - New backups include managed attachments, captured transcripts and project documents. Copy the database and the matching `.db.assets` folder together. Old database-only backups still work. Memento can answer other requests between file copies and checks the new backup before removing older ones. If a file is missing or damaged, Memento backs up everything else, names what it left out after **Back up now**, and also keeps the last backup that has every file.
 - Memento verifies the local search model and tokenizer as it downloads them. Keyword search still works offline.
 - Background checks skip unchanged Codex transcripts and load summary progress faster in large libraries.

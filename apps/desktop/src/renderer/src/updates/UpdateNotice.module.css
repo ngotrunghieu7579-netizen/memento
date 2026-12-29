@@ -87,3 +87,21 @@
   transform: none;
   transition: none;
 }
+
+.choice {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.notice .choice {
+  padding: 6px 6px 6px 0;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}

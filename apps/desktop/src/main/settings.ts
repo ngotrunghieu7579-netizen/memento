@@ -1,5 +1,5 @@
 // Non-secret settings live in <data folder>\config.json (blueprint §3). Each key has one owner:
-// the app owns `graphicsQuality`, `firstRunDone`, `onboarding`, `usagePing` and `usagePingLastSent`
+// the app owns `graphicsQuality`, `firstRunDone`, `onboarding`, `usagePing` and `usageCount`
 // (an old `appearance` key is ignored: appearance now lives in the local window profile); the back end owns `summarizer` and `backups`
 // and writes them itself (packages/backend/src/config.ts). A write here keeps every other key.
 import { readSettingsText, updateConfigFile } from "@kepler/backend/config";
@@ -46,31 +46,80 @@ export function readFirstRunDone(dataDir: string): boolean {
 
 /** Records that first-run setup is over, so it isn't shown again. Refuses a config.json that isn't an object. */
 export function writeFirstRunDone(dataDir: string): void {
-  writeSetting(dataDir, "firstRunDone", true);
+  // Completing or skipping setup without answering leaves reporting off. Don't prompt again on upgrade.
+  updateConfigFile(dataDir, (config) => ({
+    ...config,
+    firstRunDone: true,
+    ...(config.usagePing === undefined ? { usagePing: false } : {}),
+  }));
 }
 
-/**
- * The anonymous daily usage count (main/usage-ping.ts): whether it is on, and the local day
- * (YYYY-MM-DD) it was last sent. Off unless an explicit `true` was saved: it is opt-in.
- */
-export function readUsagePing(dataDir: string): { enabled: boolean; lastSent: string | null } {
+/** Legacy true covered only version and OS. Never infer expanded consent from it. */
+function usageRecord(config: Record<string, unknown>) {
+  const record = config.usageCount;
+  if (
+    !isObject(record) ||
+    record.version !== 2 ||
+    (record.install !== "new" && record.install !== "existing")
+  )
+    return null;
+  const lastDay = record.lastDay;
+  if (
+    lastDay !== null &&
+    (typeof lastDay !== "string" ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(lastDay) ||
+      !Number.isFinite(Date.parse(lastDay)) ||
+      new Date(lastDay).toISOString().slice(0, 10) !== lastDay)
+  )
+    return null;
+  return { install: record.install as "new" | "existing", lastDay };
+}
+
+export function usageChoiceDue(dataDir: string): boolean {
   const config = readConfig(dataDir);
-  const lastSent = config.usagePingLastSent;
+  return (
+    config.usageOfferSeen !== true &&
+    (config.usagePing === undefined || config.usagePing === true) &&
+    config.usageCount === undefined
+  );
+}
+
+/** An unanswered upgrade offer never authorizes reporting, even on a later launch. */
+export function markUsageOfferSeen(dataDir: string): void {
+  updateConfigFile(dataDir, (config) => ({ ...config, usageOfferSeen: true }));
+}
+
+export function readUsagePing(dataDir: string) {
+  const config = readConfig(dataDir);
+  const record = usageRecord(config);
   return {
-    enabled: config.usagePing === true,
-    lastSent:
-      typeof lastSent === "string" && /^\d{4}-\d{2}-\d{2}$/.test(lastSent) ? lastSent : null,
+    enabled: config.usagePing === true && record !== null,
+    lastSent: record?.lastDay ?? null,
+    install: record?.install,
+    legacyDay: typeof config.usagePingLastSent === "string" ? config.usagePingLastSent : undefined,
   };
 }
 
-/** Turns the usage count on or off. Refuses a config.json that isn't an object. */
 export function writeUsagePing(dataDir: string, enabled: boolean): void {
-  writeSetting(dataDir, "usagePing", enabled);
+  updateConfigFile(dataDir, (config) => ({
+    ...config,
+    usagePing: enabled,
+    usageCount: {
+      version: 2,
+      ...(usageRecord(config) ?? {
+        install: config.firstRunDone === true ? "existing" : "new",
+        lastDay: null,
+      }),
+    },
+  }));
 }
 
-/** Records the day the usage count was sent, so it goes at most once that day. */
 export function writeUsagePingLastSent(dataDir: string, day: string): void {
-  writeSetting(dataDir, "usagePingLastSent", day);
+  updateConfigFile(dataDir, (config) => {
+    const record = usageRecord(config);
+    if (!record) return config;
+    return { ...config, usageCount: { ...record, version: 2, lastDay: day } };
+  });
 }
 
 /**

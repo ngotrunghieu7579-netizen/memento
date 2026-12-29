@@ -65,7 +65,7 @@ describe("first-run setting", () => {
     writeFileSync(join(dir, "config.json"), JSON.stringify(backEnd));
     writeFirstRunDone(dir);
     expect(readFirstRunDone(dir)).toBe(true);
-    expect(config(dir)).toEqual({ ...backEnd, firstRunDone: true });
+    expect(config(dir)).toEqual({ ...backEnd, firstRunDone: true, usagePing: false });
   });
 
   it("refuses a config.json that is not an object, and leaves it as it was", () => {
@@ -110,7 +110,11 @@ describe("writing config.json (R25)", () => {
     const dir = join(fresh(), "data");
     writeGraphicsQuality(dir, "balanced");
     writeFirstRunDone(dir);
-    expect(config(dir)).toEqual({ graphicsQuality: "balanced", firstRunDone: true });
+    expect(config(dir)).toEqual({
+      graphicsQuality: "balanced",
+      firstRunDone: true,
+      usagePing: false,
+    });
     expect(readdirSync(dir)).toEqual(["config.json"]);
   });
 });

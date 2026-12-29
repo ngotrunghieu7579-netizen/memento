@@ -27,10 +27,12 @@ import { type AppPaths, resolvePaths } from "./paths";
 import {
   isGraphicsQuality,
   isOnboardingPatch,
+  markUsageOfferSeen,
   readFirstRunDone,
   readGraphicsQuality,
   readOnboarding,
   readUsagePing,
+  usageChoiceDue,
   writeFirstRunDone,
   writeGraphicsQuality,
   writeOnboarding,
@@ -359,10 +361,19 @@ app.whenReady().then(async () => {
     platform: process.platform,
     packaged: app.isPackaged,
   });
+  trustedIpc.handle("kepler:usage-ping:seen", () => {
+    if (readFirstRunDone(paths.dataDir) && usageChoiceDue(paths.dataDir))
+      markUsageOfferSeen(paths.dataDir);
+  });
+  trustedIpc.handle("kepler:usage-ping:choice", () => {
+    if (!usageChoiceDue(paths.dataDir)) return null;
+    return readFirstRunDone(paths.dataDir) ? "update" : "setup";
+  });
   trustedIpc.handle("kepler:usage-ping:get", () => readUsagePing(paths.dataDir).enabled);
   trustedIpc.handle("kepler:usage-ping:set", (_event, value: unknown) => {
     if (typeof value !== "boolean") throw new Error("The usage count setting must be on or off");
     writeUsagePing(paths.dataDir, value);
+    for (const win of appWindows()) win.webContents.send("kepler:usage-ping:changed");
     if (value) usagePing.nudge();
   });
   createWindow(supervisor);

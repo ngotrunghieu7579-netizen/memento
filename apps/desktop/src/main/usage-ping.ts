@@ -1,12 +1,9 @@
-// The anonymous daily usage count (opt-in, Settings → Updates). Once a day, the installed app
-// posts `{ version, os }` to the Kepler website, so the owner can count the installs in use. No ID,
-// no machine details, nothing from the memory. Off unless the person turns it on. Every failure is
-// ignored: it never slows or stops the app. No Electron here: main/index.ts passes in what it needs.
-import { FIRST_CHECK_DELAY_MS } from "../shared/updates";
+// Optional active installation counts. Only an explicit choice covers the expanded payload.
+import { FIRST_CHECK_DELAY_MS, shouldCheck } from "../shared/updates";
 import { appendLog } from "./network-log";
 import { readUsagePing, writeUsagePingLastSent } from "./settings";
 
-export const PING_URL = "https://kepler-website.vercel.app/api/ping";
+export const PING_URL = "https://memento-memory.vercel.app/api/ping";
 /** A slow or unreachable website is given up on after this long. */
 export const PING_TIMEOUT_MS = 5_000;
 /** How often a running app looks for a new day (it sends only once that day). */
@@ -21,15 +18,14 @@ export function pingOs(platform: string): PingOs | null {
   return null;
 }
 
-/** The local calendar day, as YYYY-MM-DD. */
-export function localDay(date: Date): string {
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+export function utcDay(date: Date): string {
+  return date.toISOString().slice(0, 10);
 }
 
-/** The whole request body: the app version and the OS, nothing else. */
-export function pingBody(version: string, os: PingOs): string {
-  return JSON.stringify({ version, os });
+function monday(date: Date): string {
+  const start = new Date(date);
+  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+  return utcDay(start);
 }
 
 export interface UsagePingOptions {
@@ -61,18 +57,34 @@ export function createUsagePing(options: UsagePingOptions): { tick: () => Promis
     } catch {
       return false;
     }
-    const today = localDay(now());
-    if (!setting.enabled || setting.lastSent === today || sentDay === today) return false;
+    const date = now();
+    const today = utcDay(date);
+    const previous = sentDay ?? setting.lastSent;
+    if (
+      !previous &&
+      setting.legacyDay &&
+      (setting.legacyDay === today ||
+        setting.legacyDay === utcDay(new Date(date.getTime() - date.getTimezoneOffset() * 60000)))
+    )
+      return false;
+    if (!setting.enabled || (previous && previous >= today)) return false;
 
     sending = true;
     try {
-      await post(PING_URL, {
+      const response = await post(PING_URL, {
         method: "POST",
         redirect: "error",
         headers: { "Content-Type": "application/json" },
-        body: pingBody(version, os),
+        body: JSON.stringify({
+          version,
+          os,
+          week: !previous || previous < monday(date),
+          month: !previous || previous.slice(0, 7) !== today.slice(0, 7),
+          install: previous ? undefined : setting.install,
+        }),
         signal: AbortSignal.timeout(PING_TIMEOUT_MS),
       });
+      if (!response.ok) return false;
       markSent(today, os);
       return true;
     } catch (error) {
@@ -103,10 +115,12 @@ export function createUsagePing(options: UsagePingOptions): { tick: () => Promis
  * every hour, which sends when the day has changed. A development build never sends. Returns
  * `nudge`, for when the setting is turned on.
  */
-export function startUsagePing(options: UsagePingOptions & { packaged: boolean }): {
+export function startUsagePing(
+  options: UsagePingOptions & { packaged: boolean; env?: NodeJS.ProcessEnv },
+): {
   nudge: () => void;
 } {
-  if (!options.packaged) return { nudge: () => {} };
+  if (!shouldCheck(options.packaged, options.env ?? process.env)) return { nudge: () => {} };
   const ping = createUsagePing(options);
   const first = setTimeout(() => {
     void ping.tick();
