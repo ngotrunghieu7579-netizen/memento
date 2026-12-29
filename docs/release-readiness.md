@@ -1,6 +1,6 @@
 # Memento release readiness
 
-Local stabilization review on 26–28 December 2026. The checkout started at `06efe6f` on top of Beta 4.1. The desktop still reports `0.1.0-beta-4.1`. No new version, release or tag was created. Historical release notes were checked against `v0.1.0-beta-4.1`. Changes since that tag include the updater compatibility fix, documentation and session title repair.
+The local results below cover the 26–28 December 2026 stabilization review. The checkout started at `06efe6f` on top of Beta 4.1. The desktop still reports `0.1.0-beta-4.1`. The repository version stayed unchanged. No release or tag was created. Historical release notes were checked against `v0.1.0-beta-4.1`. Changes since that tag include the updater compatibility fix, documentation and session title repair.
 
 **Release decision.** Keep the public release in beta until the exact versioned candidate passes native Windows x64 checks, hosted workflow checks and an upgrade from installed versions. The local builds use the existing version for compatibility testing. A same-version reinstall alone cannot verify future update discovery.
 
@@ -38,7 +38,7 @@ Stress repeats some recovery and contention cases at higher load. V8 coverage co
 
 ### Release checks
 
-The workflow review checked all eight external actions at their pinned commits. Across 21 external and 10 local action calls, all 57 supplied inputs matched their definitions. All 15 required inputs without defaults were present. This checks workflow configuration. Hosted execution remains outstanding.
+The workflow review checked all eight external actions at their pinned commits. Across 21 external and 10 local action calls, all 57 supplied inputs matched their definitions. All 15 required inputs without defaults were present. This checks workflow configuration. On [PR #101](https://github.com/ngotrunghieu7579-netizen/memento/pull/101), [hosted CI](https://github.com/ngotrunghieu7579-netizen/memento/actions/runs/52346989331) passed on Windows x64 and macOS ARM64 at `f4f0540`, including dependency checks and the merge gate. The local results above predate the final backup and installer test changes. Nightly and the release rehearsal remain separate checks.
 
 The local release guard rejected the existing build and a simulated `0.1.0-beta.5` against all six published tags. The legacy `0.1.0-beta-4.1` sorts higher than that dotted beta. A simulated higher-base beta and stable version passed with matching tags and dated notes. No project version was changed for this exercise.
 
@@ -54,11 +54,20 @@ The Windows [installer exercise](../apps/desktop/scripts/smoke-upgrade.mjs) pass
 
 The first attempt to automate a packaged Mac window briefly displayed it because packaged Electron ignored the development preload. The run was stopped. A [test-only launcher](../apps/desktop/test/quiet-package.ts) now prepares a temporary copy and loads the quiet hooks before the unchanged application archive. The packaged UI checks verify zero opacity and no focus. This is separate from verifying the original files and running their servers.
 
+### Update to a higher version
+
+On 28 December a throwaway `0.1.1-beta.1` was built outside the checkout from `a5377ec` with only the version changed. It was not committed, tagged or published. It predates the Windows short-name fix, backup and restore changes and later test fixes, so the final candidate needs its own run.
+
+- **Windows, in the app.** The published, hash-checked Beta 4.1 and Beta 4 installers were each installed in the disposable UTM guest. The only change to the installed app was the host in `app-update.yml`, which pointed the real GitHub provider at a loopback copy of the release pages. Each app discovered the version on its automatic check, downloaded about 10.1 of 158.3 MB as a differential update, showed the restart notice, installed after a click on Restart and reopened as `0.1.1-beta.1` in 28 to 36 seconds. The installer restored the original update address.
+- **Data.** After each update the memory, document, session, attachment bytes and live handoff claim matched, and the new version saved a new record.
+- **Mac.** Memento on Mac announces an update and opens its release page. It does not install it, because the app has no trusted signature. Replacing Beta 4 and Beta 4.1 by hand with the new ZIP and disk image preserved the test workspace. The announcement was not exercised in the running Mac app.
+- **Limits.** The feed was local, so this does not test a live GitHub release. No user was signed in to the guest, so confirm the reopening step on a normal PC. Earlier attempts failed on mistakes in the test script: a version comparison, a cached download and the first-run welcome screen. The logs of those attempts are kept with the results.
+
 ## Findings and changes
 
 ### Database, recovery and upgrade safety
 
-- An older snapshot could restore records without the files they describe. New backups include a database inventory and a sibling directory for managed attachments, saved transcripts and indexed documents. SHA-256 checks, SQLite validation and foreign key checks run before publication and retention. Keep the two parts together. Read [backup scope and guarantees](backup-recovery.md) before moving a library.
+- An older snapshot could restore records without the files they describe. New backups include a database inventory and a sibling directory for managed attachments, saved transcripts and indexed documents. Memento records missing or damaged files, backs up the rest and keeps the latest complete backup. It checks file hashes, SQLite integrity and foreign keys before pruning older backups. Keep the two parts together. Read [backup scope and guarantees](backup-recovery.md) before moving a library.
 - Copying a backup file in use could omit committed WAL changes. Restore now refuses a pending journal, stages and migrates a private copy, checks for intervening writes and makes a safety snapshot before a live replacement. It preserves current documents and transcripts, replaces damaged managed files while keeping the damaged bytes and invalidates obsolete claim tokens. Manual and automatic backups handle overlapping names and clocks moving backwards.
 - A missing database with journal files now leads to recovery. Failed rollback keeps remaining evidence, including lone journals. A stale recovery window cannot silently replace a newly repaired workspace when the file revision changes. The worker and app still need to be stopped during an external copy or repair. The database and its external files cannot participate in one atomic filesystem transaction.
 - All 32 SQL prefixes were opened twice with a sentinel record, original row ID, version history, full-text search, integrity and foreign key checks. SQL digests were compared to Kepler beta.2.1 through beta.2.3, beta.3, beta.3.1.1, beta.3.2.3 through beta.3.2.5 and Memento Betas 1 through 4.1. The schema version, Kepler identifiers and migration SQL were preserved.
@@ -116,8 +125,21 @@ The second review on 27 December found seven open issues and no open pull reques
 
 ## Before approving a release
 
-1. Run [CI](../.github/workflows/ci.yml), [Nightly](../.github/workflows/nightly.yml) and a non-publishing [Release](../.github/workflows/release.yml) rehearsal on the actual candidate commit. Verify Windows x64 on a native runner and macOS ARM64. Inspect coverage, dependency review, CodeQL, failure diagnostics and package artifacts. Workflow lint and local scripts cannot establish hosted runner behavior.
-2. Once `Merge gate` exists on the default branch, review and enable [the ruleset](../.github/rulesets/merge-gate.json). The branch was unprotected at review time. Review GitHub dependency graph, Dependabot alerts and private vulnerability reporting with repository administration access. The local files do not activate those settings.
-3. Choose a version that sorts higher than every shipped version, including the legacy hyphenated beta. Preserve the Beta 4.1 bridge. Verify the dated changelog section, package hashes, manifests, installed upgrade paths and update discovery again using that version. Publishing is a separate explicit decision.
-4. Test the installed client path with an isolated signed-in Claude Desktop profile. Confirm actual native prompts, Windows manual upgrade with an open client, keyboard and screen-reader usability, high DPI and Mac transparency on real displays. No external credentials are needed for the automated checks.
-5. The Windows installer remains unsigned. The Mac app is signed ad hoc and lacks notarization. Trusted signing, notarization and final release approval remain with the maintainer. Avoid treating a checksum as proof of publisher identity.
+Use this checklist for the first stable release. Record the candidate commit, workflow links, package hashes and manual results together. Repeat affected checks if the candidate changes.
+
+### After PR #101 merges
+
+- [ ] Run [Nightly](../.github/workflows/nightly.yml) on `main`. Review both platforms, including stress, retrieval and desktop audits. Investigate failures before selecting a candidate.
+- [ ] Review and enable the [merge gate ruleset](../.github/rulesets/merge-gate.json) once the check exists on the default branch. Confirm the dependency graph, Dependabot alerts and private vulnerability reporting in GitHub.
+
+### Prepare and verify the candidate
+
+- [ ] Have the maintainer choose a version higher than every shipped tag, including the legacy hyphenated beta. Preserve the Beta 4.1 compatibility tag. Check the dated changelog against all changes since the last release.
+- [ ] Arrange trusted Windows signing and Mac signing and notarization with the maintainer. The tested Windows installer was unsigned and the Mac build had only an ad hoc signature.
+- [ ] Repeat the [local checks](../AGENTS.md#local-cross-platform-checks). Run [CI](../.github/workflows/ci.yml), Nightly and a manual [Release](../.github/workflows/release.yml) rehearsal on the same candidate commit without pushing a tag. Confirm native Windows x64 and macOS ARM64 results. Review coverage, dependency checks, CodeQL, diagnostics, signatures, manifests and package hashes.
+- [ ] Upgrade from published Beta 4 and Beta 4.1 using isolated test libraries. On a signed-in Windows PC, verify discovery, download, restart and reopening. On Mac, verify the in-app announcement, release link and manual replacement. On both systems, compare records, attachments and active claims, then save a new record.
+- [ ] Connect an isolated signed-in Claude Desktop profile. On native Windows, run a manual upgrade with Claude Desktop open and verify reconnection. Check native prompts, keyboard navigation, screen readers, high DPI and Mac transparency on real displays.
+
+### Publish only with explicit approval
+
+- [ ] Give the maintainer the evidence and any unresolved risks. Wait for explicit release approval before pushing a matching version tag. That tag triggers publication automatically.

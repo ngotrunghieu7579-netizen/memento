@@ -1,8 +1,12 @@
 # Memento stabilization handoff
 
+## Stable release plan
+
+Follow the [stable release checklist](release-readiness.md#before-approving-a-release) after PR #101 merges. Start with Nightly on `main`. The [higher-version rehearsal](release-readiness.md#update-to-a-higher-version) used a temporary build from `a5377ec`. Repeat it on the versioned candidate.
+
 ## Local checks complete on 28 December 2026
 
-**Both platforms have passed the local checks for this source.** The disposable Windows guest was shut down at 15:46 CET and UTM confirmed it stopped. It was still running about two minutes after `utmctl stop --request`, so `shutdown /s /t 0` was run inside the guest. Nothing was committed, pushed or published. The remaining work is in [Before approving a release](release-readiness.md#before-approving-a-release).
+**Both platforms have passed the local checks for the 28 December snapshot.** The disposable Windows guest was shut down at 15:46 CET and UTM confirmed it stopped. It was still running about two minutes after `utmctl stop --request`, so `shutdown /s /t 0` was run inside the guest. Nothing was committed, pushed or published. The remaining work is in [Before approving a release](release-readiness.md#before-approving-a-release).
 
 - The Windows run passed the ordered gate, essential, stress, both 45-case audits, package contents, six recovery cases, four crash repeats, the 2,000-query search and the post-build desktop coverage repeat. The packaged Codex, Claude Code and Gemini probes also passed. All 98 desktop outputs and 58 backend files matched the build.
 - The evidence is in `candidate/stabilization-20261226/reports/windows/final/` (`summary.json`, `implementation.json`, `latest/`) and `windows/soak-gc.json`. The transferred archive's SHA-256 is `783b29aff5e74060a08e47a17b277d71aa3097eb580cc6f1c7e9262b85e5db75`. `verify-local.mjs` exits 0 for both platforms.
