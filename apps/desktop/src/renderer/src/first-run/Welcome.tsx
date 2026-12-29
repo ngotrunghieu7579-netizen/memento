@@ -1,8 +1,10 @@
 // First run's welcome: what Memento is for, where the library lives, and how work is organised.
+import { UsageChoice, useUsageChoice } from "../updates/UsageChoice";
 import styles from "./FirstRun.module.css";
 import { BEATS, WELCOME_COPY } from "./first-run-copy";
 
 export function Welcome() {
+  const choice = useUsageChoice("setup");
   return (
     <>
       <p className={styles.lead}>{WELCOME_COPY.sub}</p>
@@ -14,6 +16,7 @@ export function Welcome() {
           </li>
         ))}
       </ul>
+      {choice && <UsageChoice close={choice} />}
     </>
   );
 }

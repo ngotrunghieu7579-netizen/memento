@@ -44,6 +44,9 @@ interface Window {
     /** Rejects, with a sentence to show, when config.json can't be written. */
     setGraphicsQuality(value: GraphicsQuality): Promise<void>;
     /** Whether the anonymous daily usage count is on. Missing in tests that don't give it. */
+    markUsageOfferSeen?(): Promise<void>;
+    usageChoice?(): Promise<"setup" | "update" | null>;
+    onUsageChoice?(listener: () => void): () => void;
     getUsagePing?(): Promise<boolean>;
     /** Rejects, with a sentence to show, when config.json can't be written. */
     setUsagePing?(enabled: boolean): Promise<void>;

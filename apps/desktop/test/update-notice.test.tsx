@@ -227,7 +227,7 @@ describe("Settings → Updates", () => {
       name: "Anonymous usage count",
     }) as HTMLInputElement;
     expect(box.checked).toBe(false);
-    expect(screen.getByText("App version and system only, once a day. No ID.")).toBeTruthy();
+    expect(screen.getByText(/Count active installs daily/)).toBeTruthy();
     await user.click(box);
     expect(setUsagePing).toHaveBeenCalledWith(true);
     expect(box.checked).toBe(true);
@@ -248,5 +248,31 @@ describe("Settings → Updates", () => {
     expect(setUsagePing).toHaveBeenCalledWith(false);
     expect(box.checked).toBe(true);
     expect(screen.getByRole("alert").textContent).toContain("isn't a valid settings file");
+  });
+});
+
+describe("optional usage reporting", () => {
+  it.each([true, false])("sends a decision only on an explicit click (%s)", async (enabled) => {
+    const setUsagePing = vi.fn(async () => {});
+    Object.assign(window.kepler, { usageChoice: async () => "update", setUsagePing });
+    render(<UpdateNotice />);
+    const button = await screen.findByRole("button", {
+      name: enabled ? "Allow usage reporting" : "No thanks",
+    });
+    expect(setUsagePing).not.toHaveBeenCalled();
+    await userEvent.click(button);
+    expect(setUsagePing).toHaveBeenCalledWith(enabled);
+    expect(screen.queryByText("No thanks")).toBeNull();
+  });
+  it("keeps the choice available if saving fails", async () => {
+    Object.assign(window.kepler, {
+      usageChoice: async () => "update",
+      setUsagePing: async () => {
+        throw new Error("failed");
+      },
+    });
+    render(<UpdateNotice />);
+    await userEvent.click(await screen.findByText("Allow usage reporting"));
+    expect((await screen.findByRole("alert")).textContent).toContain("Reporting stays off");
   });
 });

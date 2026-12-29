@@ -439,9 +439,9 @@ Real Markdown files in the project's folder. Claude reads and writes them with t
 
 | Feature | Details | Status |
 |---|---|---|
-| Setting | **Settings → Updates → Share an anonymous daily usage count**, a checkbox, **off by default** (opt-in). Stored as `usagePing` in `config.json`. Help line: "Once a day, sends only the app version and Windows/Mac, so we can count active users. No ID, nothing about you." | Done |
-| What is sent | `POST https://kepler-website.vercel.app/api/ping` with `{"version": "<app version>", "os": "windows" \| "mac"}` and nothing else: no ID, no machine details, nothing from the memory. Any other OS sends nothing. Logged in `network.log`, so it shows under What leaves this PC. | Done |
-| When | Installed app only. 30 s after start (with the first update check), then a look every hour that sends when the local calendar day has changed, and once when the setting is turned on. At most once per local day: the day sent is kept as `usagePingLastSent` (YYYY-MM-DD) in `config.json`. | Done |
+| Setting | Reporting is off worldwide until explicitly allowed in setup, after upgrade or in Settings → Updates. An old opt-in requires a fresh decision. Refusals persist without another prompt. | Done |
+| What is sent | POST to `https://memento-memory.vercel.app/api/ping` with version, OS (Windows or Mac), first activity this week and month, and on the first report only, new or existing install. No ID or library content. The app records the call in network.log. | Done |
+| When | Installed app with updates enabled. Check after 30 seconds, hourly and on opt-in. Use UTC days, weeks starting Monday and calendar months. Store the consent version and last report day locally in usageCount. | Done |
 | Failures | Ignored, never shown, never slow the app (5 s timeout). Offline or unreachable: the next hourly look tries again. A timeout counts as sent for that day, since the website may have counted it. | Done |
 
 ---

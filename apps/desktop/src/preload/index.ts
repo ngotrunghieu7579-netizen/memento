@@ -81,6 +81,14 @@ contextBridge.exposeInMainWorld("kepler", {
   setGraphicsQuality: (value: GraphicsQuality): Promise<void> =>
     ipcRenderer.invoke("kepler:graphics:set", value).catch(sentence),
   /** Whether the anonymous daily usage count is on (off by default). */
+  markUsageOfferSeen: (): Promise<void> => ipcRenderer.invoke("kepler:usage-ping:seen"),
+  usageChoice: (): Promise<"setup" | "update" | null> =>
+    ipcRenderer.invoke("kepler:usage-ping:choice"),
+  onUsageChoice: (listener: () => void) => {
+    const changed = () => listener();
+    ipcRenderer.on("kepler:usage-ping:changed", changed);
+    return () => ipcRenderer.off("kepler:usage-ping:changed", changed);
+  },
   getUsagePing: (): Promise<boolean> => ipcRenderer.invoke("kepler:usage-ping:get"),
   /** Turns the usage count on or off. Rejects, with a sentence, when config.json can't be written. */
   setUsagePing: (enabled: boolean): Promise<void> =>

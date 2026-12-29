@@ -112,7 +112,7 @@ AI jobs use one provider and one model, chosen in **Settings → AI**: Claude Co
 | Connection test | A fixed test message, only when you click **Test**. |
 | Handoff status | GitHub receives the repository owner, name and PR number. You can disable these checks in Handoff permissions. |
 | Local search | The installed app requests the model and tokenizer from Hugging Face when needed. Embeddings are computed locally. Keyword search remains available while offline. |
-| Updates and usage | Update checks contact GitHub. Optional daily reporting sends the app version and platform. Reporting is off by default. |
+| Updates and usage | Update checks contact GitHub. Reporting is off until you opt in. Memento sends the app version, platform and first activity flags for the UTC week and month once a day. The first report distinguishes new from existing installations. No installation ID or library content. Change your choice in Settings → Updates. |
 
 </details>
 

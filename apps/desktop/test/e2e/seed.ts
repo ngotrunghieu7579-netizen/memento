@@ -73,7 +73,7 @@ export function makeSandbox(): Sandbox {
   // The fixture's user lets agents create topics, so seed() can build its topics through the real MCP.
   writeFileSync(
     join(dataDir, "config.json"),
-    `${JSON.stringify({ firstRunDone: true, onboarding: { checklistDismissed: true }, topics: { agentsMayCreate: true } })}\n`,
+    `${JSON.stringify({ firstRunDone: true, usagePing: false, onboarding: { checklistDismissed: true }, topics: { agentsMayCreate: true } })}\n`,
   );
 
   const env: Record<string, string> = {};

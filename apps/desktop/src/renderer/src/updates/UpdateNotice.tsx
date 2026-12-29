@@ -5,6 +5,7 @@ import { GlassPanel } from "../components/GlassPanel";
 import { ClearIcon, UpdateIcon } from "../components/icons";
 import { useLinger } from "../shell/useLinger";
 import styles from "./UpdateNotice.module.css";
+import { UsageChoice, useUsageChoice } from "./UsageChoice";
 import { useUpdates } from "./useUpdates";
 
 /** How long the notice takes to fade away (--dur-fast). */
@@ -51,12 +52,19 @@ export function UpdateNotice() {
   );
 
   const shown = useLinger(current, LEAVE_MS);
+  const choice = useUsageChoice("update");
+  const showChoice = choice && snapshot && !shown && !current;
   const leaving = current === null;
   const v = shown && <span className={styles.version}>{shown.version}</span>;
 
   return (
     <div role="status" aria-label="Update" className={styles.region}>
-      <GlassPanel name="memento-update" open={!leaving}>
+      <GlassPanel name="memento-update" open={!leaving || !!showChoice}>
+        {showChoice && (
+          <div className={styles.notice}>
+            <UsageChoice upgrade close={choice} />
+          </div>
+        )}
         {shown && (
           <div
             className={styles.notice}

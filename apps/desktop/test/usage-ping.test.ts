@@ -4,14 +4,13 @@ import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { readUsagePing, writeUsagePing } from "../src/main/settings";
 import {
-  createUsagePing,
-  localDay,
-  PING_URL,
-  pingOs,
-  startUsagePing,
-} from "../src/main/usage-ping";
+  markUsageOfferSeen,
+  readUsagePing,
+  usageChoiceDue,
+  writeUsagePing,
+} from "../src/main/settings";
+import { createUsagePing, PING_URL, pingOs, startUsagePing, utcDay } from "../src/main/usage-ping";
 
 const fresh = () => mkdtempSync(join(tmpdir(), "kepler-ping-"));
 const config = (dir: string) => JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
@@ -27,7 +26,7 @@ function setup({
 } = {}) {
   const dir = fresh();
   if (enabled) writeUsagePing(dir, true);
-  let clock = new Date(2026, 11, 12, 9, 0);
+  let clock = new Date(Date.UTC(2026, 11, 12, 9, 0));
   const fetch = vi.fn(answer);
   const ping = createUsagePing({
     dataDir: dir,
@@ -62,28 +61,90 @@ describe("the usage count setting", () => {
     writeFileSync(join(dir, "config.json"), JSON.stringify({ graphicsQuality: "low" }));
     writeUsagePing(dir, true);
     expect(readUsagePing(dir).enabled).toBe(true);
-    expect(config(dir)).toEqual({ graphicsQuality: "low", usagePing: true });
+    expect(config(dir)).toMatchObject({ graphicsQuality: "low", usagePing: true });
   });
 });
 
 describe("the usage count", () => {
+  it("requires a fresh decision for legacy opt-ins and respects refusals", async () => {
+    const { dir, ping, fetch } = setup({ enabled: false });
+    for (const usagePing of [true, false, "invalid", undefined]) {
+      writeFileSync(join(dir, "config.json"), JSON.stringify({ usagePing, firstRunDone: true }));
+      expect(usageChoiceDue(dir)).toBe(usagePing === true || usagePing === undefined);
+      expect(await ping.tick()).toBe(false);
+    }
+    markUsageOfferSeen(dir);
+    expect(usageChoiceDue(dir)).toBe(false);
+    expect(await ping.tick()).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+    writeUsagePing(dir, true);
+    expect(usageChoiceDue(dir)).toBe(false);
+    expect(await ping.tick()).toBe(true);
+    expect(
+      JSON.parse((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body as string)
+        .install,
+    ).toBe("existing");
+  });
+
+  it("retries 503, counts UTC weeks from Monday and months independently, and respects withdrawal", async () => {
+    const { dir, ping, fetch, setTime } = setup();
+    fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    expect(await ping.tick()).toBe(false);
+    for (const [date, week, month] of [
+      ["2026-12-31", true, true],
+      ["2027-01-01", false, true],
+      ["2027-01-04", true, false],
+      ["2027-01-05", false, false],
+    ] as const) {
+      setTime(new Date(date));
+      expect(await ping.tick()).toBe(true);
+      const body = JSON.parse(
+        (fetch.mock.calls.at(-1) as unknown as [string, RequestInit])[1].body as string,
+      );
+      expect(body).toMatchObject({ week, month });
+      expect(body.install).toBe(date === "2026-12-31" ? "new" : undefined);
+    }
+    writeUsagePing(dir, false);
+    setTime(new Date("2027-01-06"));
+    expect(await ping.tick()).toBe(false);
+    expect(usageChoiceDue(dir)).toBe(false);
+  });
+
+  it("does not duplicate a legacy report on migration", async () => {
+    const { dir, ping, setTime } = setup({ enabled: false });
+    const today = new Date();
+    writeFileSync(
+      join(dir, "config.json"),
+      JSON.stringify({ usagePing: true, usagePingLastSent: utcDay(today) }),
+    );
+    writeUsagePing(dir, true);
+    setTime(today);
+    expect(await ping.tick()).toBe(false);
+  });
+
   it("sends nothing while the setting is off (the default)", async () => {
     const { fetch, ping } = setup({ enabled: false });
     expect(await ping.tick()).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it("sends only the version and the OS, as JSON, with a short timeout", async () => {
+  it("sends the version, OS and first report flags, as JSON, with a short timeout", async () => {
     const { fetch, ping } = setup();
     expect(await ping.tick()).toBe(true);
     expect(fetch).toHaveBeenCalledOnce();
     const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
-    expect(url).toBe("https://kepler-website.vercel.app/api/ping");
+    expect(url).toBe("https://memento-memory.vercel.app/api/ping");
     expect(url).toBe(PING_URL);
     expect(init.method).toBe("POST");
     expect(init.redirect).toBe("error");
     expect(init.headers).toEqual({ "Content-Type": "application/json" });
-    expect(JSON.parse(init.body as string)).toEqual({ version: "0.1.0-beta.3", os: "windows" });
+    expect(JSON.parse(init.body as string)).toEqual({
+      version: "0.1.0-beta.3",
+      os: "windows",
+      week: true,
+      month: true,
+      install: "new",
+    });
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
@@ -91,7 +152,13 @@ describe("the usage count", () => {
     const mac = setup({ platform: "darwin" });
     await mac.ping.tick();
     const [, init] = mac.fetch.mock.calls[0] as unknown as [string, RequestInit];
-    expect(JSON.parse(init.body as string)).toEqual({ version: "0.1.0-beta.3", os: "mac" });
+    expect(JSON.parse(init.body as string)).toEqual({
+      version: "0.1.0-beta.3",
+      os: "mac",
+      week: true,
+      month: true,
+      install: "new",
+    });
 
     const linux = setup({ platform: "linux" });
     expect(await linux.ping.tick()).toBe(false);
@@ -103,10 +170,10 @@ describe("the usage count", () => {
     const { dir, fetch, ping, setTime } = setup();
     expect(await ping.tick()).toBe(true);
     expect(readUsagePing(dir).lastSent).toBe("2026-12-12");
-    setTime(new Date(2026, 11, 12, 23, 59));
+    setTime(new Date(Date.UTC(2026, 11, 12, 23, 59)));
     expect(await ping.tick()).toBe(false);
     expect(fetch).toHaveBeenCalledOnce();
-    setTime(new Date(2026, 11, 13, 0, 30));
+    setTime(new Date(Date.UTC(2026, 11, 13, 0, 30)));
     expect(await ping.tick()).toBe(true);
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(readUsagePing(dir).lastSent).toBe("2026-12-13");
@@ -121,7 +188,7 @@ describe("the usage count", () => {
       version: "0.1.0-beta.3",
       platform: "win32",
       fetch: fetch as unknown as typeof globalThis.fetch,
-      now: () => new Date(2026, 11, 12, 18, 0),
+      now: () => new Date(Date.UTC(2026, 11, 12, 18, 0)),
     });
     expect(await again.tick()).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
@@ -179,36 +246,40 @@ describe("the usage count", () => {
     expect(log).toContain(`usage count: ${PING_URL} (Memento 0.1.0-beta.3, windows)`);
   });
 
-  it("names the local day as YYYY-MM-DD", () => {
-    expect(localDay(new Date(2026, 0, 5, 23, 59))).toBe("2026-01-05");
+  it("names the UTC day as YYYY-MM-DD", () => {
+    expect(utcDay(new Date(Date.UTC(2026, 0, 5, 23, 59)))).toBe("2026-01-05");
   });
 });
 
 describe("starting the usage count", () => {
-  it("never sends from a development build", async () => {
-    vi.useFakeTimers();
-    try {
-      const dir = fresh();
-      writeUsagePing(dir, true);
-      const fetch = vi.fn(async () => new Response(null, { status: 204 }));
-      const { nudge } = startUsagePing({
-        dataDir: dir,
-        version: "0.1.0",
-        platform: "win32",
-        packaged: false,
-        fetch: fetch as unknown as typeof globalThis.fetch,
-      });
-      nudge();
-      await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
-      expect(fetch).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+  it.each([false, true])(
+    "never sends when updates are disabled (packaged %s)",
+    async (packaged) => {
+      vi.useFakeTimers();
+      try {
+        const dir = fresh();
+        writeUsagePing(dir, true);
+        const fetch = vi.fn(async () => new Response(null, { status: 204 }));
+        const { nudge } = startUsagePing({
+          dataDir: dir,
+          version: "0.1.0",
+          platform: "win32",
+          packaged,
+          env: { KEPLER_UPDATES: "off" },
+          fetch: fetch as unknown as typeof globalThis.fetch,
+        });
+        nudge();
+        await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("in the installed app: a little after start, then when the day changes", async () => {
     vi.useFakeTimers({
-      now: new Date(2026, 11, 12, 23, 0),
+      now: new Date(Date.UTC(2026, 11, 12, 23, 0)),
       toFake: ["setTimeout", "setInterval", "Date"],
     });
     try {
@@ -220,6 +291,7 @@ describe("starting the usage count", () => {
         version: "0.1.0",
         platform: "win32",
         packaged: true,
+        env: {},
         fetch: fetch as unknown as typeof globalThis.fetch,
       });
       expect(fetch).not.toHaveBeenCalled();
