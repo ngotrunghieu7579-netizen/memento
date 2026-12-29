@@ -21,6 +21,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { resourcesDir } from "../../../packages/backend/src/platform";
+import { asarEntries } from "./asar";
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const repo = resolve(desktop, "..", "..");
@@ -153,10 +154,13 @@ describe("what the installer is made from (always checked)", () => {
     expect(stage).toContain("pruneNodeModules(nm)");
     expect(stage).toContain('"onnxruntime-web"');
     const nsh = read("build", "installer.nsh");
-    // An update or a silent run ends every process from the install folder (a `kepler mcp` left
+    // An update or a silent run ends both app binaries in the install folder (a `kepler mcp` left
     // running would serve the old code); by hand it asks instead.
     expect(nsh).toMatch(/\$\{If\} \$\{Silent\}\n\s+\$\{OrIf\} \$\{isUpdated\}/);
     expect(nsh).toContain("Stop-Process -Force");
+    expect(nsh).not.toMatch(/-Command .*\$INSTDIR/);
+    expect(nsh).toContain('SetEnvironmentVariable(t "KEPLER_INSTALL_DIR", t "$INSTDIR")');
+    expect(nsh.match(/Get-Process -Name Memento,Kepler/g)).toHaveLength(2);
     // The installer is 32-bit: its own $SYSDIR PowerShell can't read a 64-bit Memento.exe's path
     // and saw nothing (found 2026-12-17), so the check runs the 64-bit one through Sysnative.
     expect(nsh).toContain("$WINDIR\\Sysnative\\WindowsPowerShell\\v1.0\\powershell.exe");
@@ -183,32 +187,6 @@ describe("what the installer is made from (always checked)", () => {
     },
   );
 });
-
-/** The files inside an asar archive: header JSON after 16 bytes of sizes, file data after the header. */
-function asarEntries(file: string): { path: string; unpacked: boolean; bytes: () => Buffer }[] {
-  const buf = readFileSync(file);
-  const dataStart = 8 + buf.readUInt32LE(4);
-  const jsonLength = buf.readUInt32LE(12);
-  type Node = { files?: Record<string, Node>; offset?: string; size?: number; unpacked?: boolean };
-  const tree = JSON.parse(buf.subarray(16, 16 + jsonLength).toString("utf8")) as Node;
-  const entries: { path: string; unpacked: boolean; bytes: () => Buffer }[] = [];
-  const visit = (node: Node, prefix: string): void => {
-    for (const [name, child] of Object.entries(node.files ?? {})) {
-      if (child.files) {
-        visit(child, `${prefix}${name}/`);
-        continue;
-      }
-      const start = dataStart + Number(child.offset ?? 0);
-      entries.push({
-        path: `${prefix}${name}`,
-        unpacked: Boolean(child.unpacked),
-        bytes: () => buf.subarray(start, start + (child.size ?? 0)),
-      });
-    }
-  };
-  visit(tree, "");
-  return entries;
-}
 
 /** The proprietary fonts on this PC: the repo's fonts/ folder, or KEPLER_FONTS_DIR. */
 function localFonts(): string[] {
@@ -390,13 +368,19 @@ describe.runIf(process.env.KEPLER_PACKAGE_TEST === "1")(
       const data = mkdtempSync(join(tmpdir(), "kepler-package-"));
       try {
         const r = spawnSync(LAYOUT.exe, [join(backend, "kepler.js"), "doctor"], {
-          env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", KEPLER_DATA_DIR: data },
+          env: {
+            ...process.env,
+            ELECTRON_RUN_AS_NODE: "1",
+            KEPLER_DATA_DIR: data,
+            KEPLER_NO_KEYRING: "1",
+          },
           encoding: "utf8",
           timeout: 60_000,
           windowsHide: true,
         });
         expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
         expect(r.stdout).toContain("Electron");
+        expect(r.stdout).toMatch(/Keyring:\s+skipped/);
         expect(r.stdout).toMatch(/SQLite:\s+3\./);
         expect(r.stdout).toMatch(/sqlite-vec:\s+v/);
         expect(r.stdout).toMatch(/Embedding:\s+ok/);

@@ -2,10 +2,16 @@
 // it tells main what is wrong and stays up in recovery mode, answering only the calls the
 // recovery screen makes. Main keeps the problem and shows it in the window.
 import { join } from "node:path";
+import { MissingDatabaseError } from "../db/connection.js";
 import { StrandedDataError } from "../db/open.js";
 import { DB_FILE } from "../db/paths.js";
 import { KeplerError } from "../errors.js";
-import { listBackups, type RestoreBackupInput, restoreUnreadable } from "../ops-app-only/backup.js";
+import {
+  guardRecoveryFiles,
+  listBackups,
+  type RestoreBackupInput,
+  restoreUnreadable,
+} from "../ops-app-only/backup.js";
 import { plainError } from "../plain-errors.js";
 import type { HostRequest, HostResponse } from "./protocol.js";
 
@@ -61,11 +67,18 @@ export function hostProblem(kind: HostProblemKind, path: string, detail?: string
  */
 function strandedProblem(kept: string[], dataDir: string): HostProblem {
   const [newest = ""] = kept;
+  if (!newest.endsWith(".db"))
+    return {
+      kind: "failed",
+      message: `Memento's data file, kepler.db, is missing. Its journal files were kept as ${kept.join(", ")}. Preserve the entire folder. Recover the matching database or restore a verified backup. Never rename a journal to kepler.db.`,
+      path: join(dataDir, newest),
+      canRestore: true,
+    };
   const also =
     kept.length > 1 ? ` Older copies kept the same way: ${kept.slice(1).join(", ")}.` : "";
   return {
     kind: "failed",
-    message: `Memento's data file, kepler.db, is missing, and your memories are kept in Memento's data folder as ${newest}.${also} Quit Memento, then rename ${newest} to kepler.db, and its -wal and -shm files, if any, the same way (to kepler.db-wal and kepler.db-shm). Then start Memento again.`,
+    message: `Memento's data file, kepler.db, is missing. The original is in Memento's data folder as ${newest}.${also} Preserve the whole folder first. Quit Memento, then rename ${newest} to kepler.db, and its matching -wal, -shm and -journal files, if any, the same way. Stop if that would replace another file. Then start Memento again.`,
     path: join(dataDir, newest),
     canRestore: false,
   };
@@ -88,6 +101,15 @@ const DENIED = [
  * damage is called damaged (A-I2); an error with no code Kepler knows gets a neutral sentence.
  */
 export function classifyOpenError(error: unknown, dataDir: string): HostProblem {
+  if (error instanceof MissingDatabaseError) {
+    return {
+      kind: "failed",
+      message:
+        "Memento's data file, kepler.db, is missing. Keep its journal files. Close other apps using Memento, then recover the original file or restore a verified backup.",
+      path: join(dataDir, DB_FILE),
+      canRestore: true,
+    };
+  }
   if (error instanceof StrandedDataError) return strandedProblem(error.kept, dataDir);
   const code = String((error as { code?: unknown })?.code ?? "");
   const detail = error instanceof Error ? error.message : String(error);
@@ -109,6 +131,7 @@ export function recoveryHandler(
   problem: HostProblem,
   log?: (error: Error) => void,
 ): (request: HostRequest) => Promise<HostResponse> {
+  const assertUnchanged = guardRecoveryFiles(dataDir);
   return async (request) => {
     const id = typeof request?.id === "number" ? request.id : -1;
     try {
@@ -120,7 +143,9 @@ export function recoveryHandler(
         return {
           id,
           ok: true,
-          result: restoreUnreadable(dataDir, request.params as RestoreBackupInput),
+          result: restoreUnreadable(dataDir, request.params as RestoreBackupInput, new Date(), {
+            assertUnchanged,
+          }),
         };
       }
       return { id, ok: false, error: problem.message, code: "unavailable" };

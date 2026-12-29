@@ -212,7 +212,9 @@ describe("the AI section", () => {
     expect(screen.getByText("12 calls today. Summaries don't count.")).toBeTruthy();
     await user.clear(field);
     await user.type(field, "9000{Enter}");
-    expect((await screen.findByRole("alert")).textContent).toBe("Enter a number from 1 to 5,000.");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      `Enter a number from 1 to ${new Intl.NumberFormat().format(5000)}.`,
+    );
     expect(called("setCallsPerDay")).toHaveLength(0);
     await user.clear(field);
     await user.type(field, "50{Enter}");

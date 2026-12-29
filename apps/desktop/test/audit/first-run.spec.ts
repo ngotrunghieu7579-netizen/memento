@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, type Locator, test } from "@playwright/test";
+import { MAC, panelPage } from "../e2e/native-ui";
 import { makeSandbox, type Sandbox } from "../e2e/seed";
 import { type ClaudeMode, type LaunchOptions, launch, type Running, SHOTS } from "./harness";
 
@@ -20,7 +21,7 @@ interface Branch {
   name: string;
   claude: ClaudeMode;
   options?: LaunchOptions;
-  /** Tap Connect all N (or the one agent's Connect) on the Connect step. */
+  /** Tap Connect Claude (or the one agent's Connect) on the Connect step. */
   connect?: boolean;
   /** Then tap Connect Codex. */
   codex?: boolean;
@@ -42,13 +43,13 @@ const claudeHome = (box: Sandbox) => box.env.KEPLER_CLAUDE_HOME ?? "";
 
 const BRANCHES: Branch[] = [
   // Claude Code's folder is in the sandbox but not its program (fix round 1).
-  { name: "no-claude-no-desktop", claude: "missing", chip: "Kepler can't find Claude Code" },
+  { name: "no-claude-no-desktop", claude: "missing", chip: "Claude Code not found" },
   {
     name: "no-claude-desktop-only",
     claude: "missing",
     options: { desktop: true },
     connect: true,
-    chip: "Kepler can't find Claude Code",
+    chip: "Claude Code not found",
   },
   { name: "all-good", claude: "ok", options: { desktop: true }, connect: true, chip: null },
   {
@@ -57,6 +58,7 @@ const BRANCHES: Branch[] = [
     options: { desktop: true, codex: true },
     connect: true,
     codex: true,
+    chip: null,
   },
   { name: "logged-out", claude: "logged_out", options: { desktop: true }, connect: true },
   { name: "auth-garbage", claude: "auth_garbage", connect: true },
@@ -187,15 +189,14 @@ for (const branch of BRANCHES) {
       seen.add(title);
       // Let the step's checks answer: on Connect, the status read and the sign-in check (8 s).
       if (title === "Connect your AI apps") {
-        await expect(dialog.getByText("Checking your agents…"))
-          .toHaveCount(0, { timeout: 20_000 })
-          .catch(() => {});
-        await r.page.waitForTimeout(9_500);
-      } else await r.page.waitForTimeout(1_800);
+        await expect(dialog.getByText("Checking your agents…")).toHaveCount(0, { timeout: 20_000 });
+        await expect(dialog.getByRole("button", { name: "Next" })).toBeEnabled({ timeout: 20000 });
+        await expect(dialog.getByText(/^Checking.+…$/)).toHaveCount(0, { timeout: 20_000 });
+      }
       await record(`=== ${title}`, `first-run-${branch.name}-${i + 1}`);
 
       if (title === "Connect your AI apps" && branch.connect) {
-        const all = dialog.getByRole("button", { name: /^Connect all \d/ });
+        const all = dialog.getByRole("button", { name: /^Connect (Claude|all \d+)$/ });
         const connect = (await all.isVisible())
           ? all
           : dialog.getByRole("button", { name: /^Connect (Claude Code|Claude Desktop)$/ }).first();
@@ -243,8 +244,16 @@ for (const branch of BRANCHES) {
         name: /^(Get started|Next|I'll explore on my own)$/,
       });
       await forward.first().click();
-      await r.page.waitForTimeout(400);
+      await expect(dialog.getByRole("heading", { level: 1, name: title, exact: true })).toHaveCount(
+        0,
+      );
     }
+    expect([...seen]).toEqual([
+      "One shared memory for your AI apps",
+      "Connect your AI apps",
+      "Make it smarter",
+      "You're all set",
+    ]);
     const dialogLeft = await dialog.isVisible();
     log.push(`=== after setup: dialog visible ${dialogLeft}`);
     await r.page.waitForTimeout(2_500);
@@ -275,12 +284,15 @@ for (const branch of BRANCHES) {
       await r.shot(`first-run-${branch.name}-activity`);
       const open = activity.getByRole("button", { name: "Open Settings" });
       if (await open.isVisible()) {
-        // Kepler can't find Claude Code: its action opens Settings → Connected agents and runs nothing.
+        // Claude Code not found: its action opens Settings → Connected agents and runs nothing.
         const before = readRuns();
         await open.click();
-        await r.page.waitForTimeout(2_500);
-        const locate = r.page.getByRole("button", { name: "Locate claude.exe…" });
-        const going = r.page.getByText(/^Connecting to Claude…$/);
+        const settings = await panelPage(r.app, r.page, "memento-settings");
+        const locate = settings.getByRole("button", {
+          name: MAC ? "Locate claude…" : "Locate claude.exe…",
+        });
+        await expect(locate.first()).toBeVisible();
+        const going = settings.getByText(/^Connecting to Claude…$/);
         chipTap = `Locate shown ${await locate.first().isVisible()}, a run going ${(await going.count()) > 0}, claude runs added ${readRuns() !== before}`;
         log.push(`Open Settings: ${chipTap}`);
         await r.shot(`first-run-${branch.name}-open-settings`);

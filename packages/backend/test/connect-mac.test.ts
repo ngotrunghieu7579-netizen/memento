@@ -168,3 +168,36 @@ describe("connecting from a Mac", () => {
     );
   });
 });
+it.each(["darwin", "win32"] as const)(
+  "never controls a real %s Claude Desktop from an isolated Claude data directory",
+  (platform) => {
+    const deps = realDesktopProcessDeps(
+      { KEPLER_APP_EXE: "Memento", KEPLER_CLAUDE_DATA_DIR: "isolated" },
+      platform,
+    );
+    expect(deps.refused).toBe(true);
+  },
+);
+
+it("does not restart a client whose process disappeared during launcher discovery", async () => {
+  // A second process can reuse the PID while the launcher is being resolved.
+  const kill = vi.fn(async () => {});
+  const launch = vi.fn(async () => {});
+  let current = DESKTOP;
+  const result = await restartClaudeDesktop(
+    {
+      platform: "darwin",
+      list: async () => [{ pid: 2026, path: current }],
+      launcher: async () => {
+        current = "/Users/test/.local/bin/claude";
+        return launch;
+      },
+      kill,
+    },
+    {},
+    { waitMs: 10, backMs: 10, pollMs: 1 },
+  );
+  expect(kill).not.toHaveBeenCalled();
+  expect(launch).not.toHaveBeenCalled();
+  expect(result).toEqual({ restarted: false, reason: "not_running" });
+});

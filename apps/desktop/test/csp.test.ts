@@ -11,6 +11,7 @@ describe("contentSecurityPolicy", () => {
     expect(csp).toContain("script-src 'self'");
     expect(csp).toContain("font-src 'self' data:");
     expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("frame-src 'none'");
     expect(csp).not.toMatch(UNSAFE_EVAL);
     expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
   });

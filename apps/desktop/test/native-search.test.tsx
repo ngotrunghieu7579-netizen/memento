@@ -78,6 +78,28 @@ describe("Mac search", () => {
     expect(stop).toHaveBeenCalledOnce();
     expect(setSearch).toHaveBeenLastCalledWith({ id, panel: undefined, remove: true });
   });
+  it("a late AppKit focus acknowledgement cannot move the keyboard back from a result", async () => {
+    const { setSearch, emit, input } = setup();
+    render(<button type="button">Result</button>);
+    const result = screen.getByRole("button", { name: "Result" });
+    await waitFor(() => expect(input.dataset.nativeSearch).toBe("solo"));
+    const id = setSearch.mock.calls[0]?.[0].id ?? "";
+    input.focus();
+    await waitFor(() =>
+      expect(setSearch).toHaveBeenLastCalledWith(expect.objectContaining({ id, focus: true })),
+    );
+    result.focus();
+    act(() => emit({ type: "focus", fromPage: true, id, revision: 0, value: "" }));
+    expect(document.activeElement).toBe(result);
+    await waitFor(() =>
+      expect(setSearch).toHaveBeenLastCalledWith(expect.objectContaining({ id, focus: false })),
+    );
+    act(() => emit({ type: "blur", id, revision: 0, value: "" }));
+    // A real click or a VoiceOver focus change still selects the search field.
+    act(() => emit({ type: "focus", id, revision: 0, value: "" }));
+    expect(document.activeElement).toBe(input);
+  });
+
   it("keeps the web input functional when AppKit is unavailable", async () => {
     const { input, stop } = setup("darwin", false);
     await waitFor(() => expect(stop).toHaveBeenCalledOnce());

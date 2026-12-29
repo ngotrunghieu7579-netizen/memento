@@ -1,9 +1,9 @@
-// Area 6: before and after screenshots for each ruling (no assertions; the run is the evidence).
-// Run on two builds and compare: KEPLER_AUDIT_SHOTS=<dir> pnpm --filter @kepler/desktop exec playwright
-//   test -c playwright.audit.config.ts a11y-shots.spec.ts
+// Real keyboard interactions with no optional steps or swallowed failures.
+import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import { choose, closeSettings, panelPage } from "../e2e/native-ui";
 import { makeSandbox, seed } from "../e2e/seed";
-import { KEPLER_JS, launch, type Running } from "./harness";
+import { KEPLER_JS, launch, type Running, SHOTS } from "./harness";
 
 let run: Running | undefined;
 test.afterEach(async () => {
@@ -22,104 +22,75 @@ async function start(): Promise<Running> {
   }
   run = await launch({ box, scale: 1, size: { width: 1180, height: 760 } });
   await expect(run.page.getByRole("navigation", { name: "Main" })).toBeVisible();
-  await run.page.waitForTimeout(2_000);
   return run;
-}
-
-const attempt = async (what: () => Promise<unknown>) => {
-  try {
-    await what();
-  } catch {
-    // an optional shot
-  }
-};
-
-/** Tab until the keyboard focus is inside `scope`, at most `max` presses. */
-async function tabInto(page: Page, scope: string, max = 20) {
-  for (let i = 0; i < max; i++) {
-    await page.keyboard.press("Tab");
-    if (await page.evaluate((s) => !!document.activeElement?.closest(s), scope)) return;
-  }
 }
 
 for (const forced of [false, true]) {
   const tag = forced ? "forced" : "normal";
-  test(`shots: ${tag}`, async () => {
+  test(`current keyboard states in ${tag} colours`, async () => {
     const r = await start();
-    const { page } = r;
-    if (forced) await page.emulateMedia({ forcedColors: "active" });
-    const dock = page.getByRole("navigation", { name: "Main" });
-
-    // H-20, H-6: the dock with the keyboard on it.
-    await page.keyboard.press("Tab");
-    await tabInto(page, 'nav[aria-label="Main"]');
-    await r.shot(`${tag}-01-dock-focus`);
-
-    // H-1, H-4, H-11, H-21: the Memories sheet, the search field focused, then the read pane.
-    await dock.getByRole("button", { name: /^List/ }).click();
-    await page.waitForTimeout(800);
-    await r.shot(`${tag}-02-memories`);
-    await page.keyboard.press("/");
-    await page.waitForTimeout(200);
-    await r.shot(`${tag}-03-memories-search-focus`);
-    await attempt(async () => {
-      await page.getByRole("listbox", { name: "Places" }).focus();
-      await page.keyboard.press("ArrowRight");
-      await page.keyboard.press("ArrowRight");
-      await page.waitForTimeout(250);
-      await r.shot(`${tag}-04-memories-read-pane-focus`);
-    });
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(500);
-
-    // H-2: the palette's box.
+    const { app, page } = r;
+    const mode = forced ? "active" : "none";
+    const shot = async (view: Page, name: string) => {
+      expect(await view.evaluate(() => matchMedia("(forced-colors: active)").matches)).toBe(forced);
+      // Playwright's animation option does not settle the selection spring
+      // driven by requestAnimationFrame. Capture the selected row at rest.
+      await expect(view.locator("[data-selection-glide]:not([hidden])")).toHaveCount(0);
+      await view.screenshot({
+        path: join(SHOTS, `${tag}-${name}.png`),
+        animations: "disabled",
+      });
+    };
+    await page.emulateMedia({ forcedColors: mode });
+    const side = page.getByRole("navigation", { name: "Main" });
+    const project = side.getByTitle("Kepler", { exact: true }).and(page.locator("button"));
+    await project.focus();
+    await project.press("Tab");
+    await page.keyboard.press("Shift+Tab");
+    await expect(project).toBeFocused();
+    await shot(page, "01-sidebar");
+    await project.press("Enter");
+    const tabs = page.getByRole("tablist", { name: "Project" });
+    await tabs.getByRole("tab", { name: "Knowledge" }).press("Enter");
+    await page.getByRole("tabpanel").getByRole("button", { name: "More", exact: true }).click();
+    await choose(app, page, "All memories");
+    const field = page.getByRole("searchbox", { name: "Search records" });
+    await field.fill("SQLite");
+    await expect(field).toBeFocused();
+    const option = page.getByRole("option", { name: /Backups use the SQLite backup API/ });
+    await expect(option).toBeVisible();
+    await shot(page, "02-memories");
+    await option.dblclick();
+    const reader = page.locator("[data-reading-panel]");
+    await expect(reader).toContainText("Never VACUUM INTO");
+    const close = reader.getByRole("button", { name: "Close", exact: true });
+    await close.focus();
+    await expect(close).toBeFocused();
+    await shot(page, "03-memory");
+    await close.press("Enter");
+    await expect(reader).toHaveCount(0);
+    await tabs.getByRole("tab", { name: "Docs" }).press("Enter");
+    await expect(page.getByRole("button", { name: "New document" })).toBeVisible();
+    await shot(page, "04-documents");
+    const search = await panelPage(app, page, "memento-search");
+    await search.emulateMedia({ forcedColors: mode });
     await page.keyboard.press("Control+K");
-    await page.waitForTimeout(500);
-    await r.shot(`${tag}-05-palette`);
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(400);
-
-    // H-8, H-9, H-10: Settings (the index, a checked segmented option, an empty group).
-    await dock.getByRole("button", { name: /^Settings/ }).click();
-    await page.waitForTimeout(800);
-    await r.shot(`${tag}-06-settings-graphics`);
-    await attempt(async () => {
-      await page.getByRole("button", { name: /Ignored folders/ }).click();
-      await page.waitForTimeout(500);
-      await r.shot(`${tag}-07-settings-ignored-empty`);
-    });
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(500);
-
-    // H-10: the new-project tile; H-7: the documents tree with the open document.
-    await dock.getByRole("button", { name: /^Projects/ }).click();
-    await page.waitForTimeout(800);
-    await r.shot(`${tag}-08-projects`);
-    await attempt(async () => {
-      await page
-        .getByRole("button", { name: /Kepler/ })
-        .first()
-        .click();
-      await page.waitForTimeout(600);
-      await page.getByRole("button", { name: /Open documents/ }).click();
-      await page.waitForTimeout(900);
-      await page.locator("[data-selected]").first().waitFor({ timeout: 3_000 });
-      await r.shot(`${tag}-09-documents-tree`);
-    });
-
-    // H-15: the planet view's list (motion tokens), with a row hovered.
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(500);
-    await dock.getByRole("button", { name: /^Space/ }).click();
-    await page.waitForTimeout(600);
-    await attempt(async () => {
-      await page
-        .getByRole("button", { name: /^Kepler/ })
-        .first()
-        .click();
-      await page.waitForTimeout(2_500);
-      await r.shot(`${tag}-10-planet-view`);
-    });
+    const box = search.getByRole("combobox", { name: "Search everything" });
+    await expect(box).toBeFocused();
+    await box.fill("SQLite");
+    await expect(search.getByRole("option", { selected: true }).first()).toBeVisible();
+    await shot(search, "05-search");
+    await box.press("Escape");
+    await side.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = await panelPage(app, page, "memento-settings");
+    await settings.emulateMedia({ forcedColors: mode });
+    const nav = settings.getByRole("navigation", { name: "Settings sections" });
+    for (const name of ["Appearance", "Connected agents"]) {
+      await nav.getByRole("button", { name, exact: true }).click();
+      await expect(nav.locator('[aria-current="page"]')).toContainText(name);
+      await shot(settings, `06-${name.replace(" ", "-")}`);
+    }
+    await closeSettings(settings);
+    expect(r.errors).toEqual([]);
   });
 }

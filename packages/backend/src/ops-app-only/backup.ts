@@ -9,26 +9,41 @@
 // Restoring runs the same API the other way, into the live database file while this process (and
 // the worker, and any MCP server) still has it open. SQLite takes the write lock for the copy,
 // the other connections see the new file when it is done, and nobody has to close anything.
+import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
+  constants,
   copyFileSync,
   existsSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   utimesSync,
+  writeFileSync,
 } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import Database from "better-sqlite3";
 import { z } from "zod";
 import { type BackupConfig, readConfig, writeBackupConfig } from "../config.js";
-import { openConnection } from "../db/connection.js";
+import { checkDatabaseFiles, openConnection } from "../db/connection.js";
 import { migrate, SCHEMA_VERSION, schemaVersion } from "../db/migrate.js";
-import { assertWritable, openStore, type Store } from "../db/open.js";
+import { assertWritable, openStore, type Store, writeTx } from "../db/open.js";
 import { DB_FILE } from "../db/paths.js";
 import { KeplerError } from "../errors.js";
 import { plainError } from "../plain-errors.js";
+import {
+  hasAssetInventory,
+  isWhole,
+  plainFile,
+  plainFolder,
+  prepareAssets,
+  snapshotFiles,
+} from "./backup-assets.js";
 import { reclaim } from "./handoff-storage.js";
 
 export interface BackupInfo {
@@ -49,7 +64,7 @@ export const backupSettingsInput = z.object({
 export type BackupSettingsInput = z.input<typeof backupSettingsInput>;
 
 const DAY_MS = 86_400_000;
-const NAME = /^kepler-\d{8}-\d{6}-\d{3}(-\d+)?\.db$/;
+const NAME = /^kepler-(\d{8}-\d{6}-\d{3})(?:-(\d+))?\.db$/;
 
 export function backupsDir(dataDir: string): string {
   return join(dataDir, "backups");
@@ -67,7 +82,25 @@ function stamp(at: Date): string {
 function freshPath(dir: string, at: Date): string {
   for (let n = 0; ; n++) {
     const path = join(dir, `kepler-${stamp(at)}${n === 0 ? "" : `-${n}`}.db`);
-    if (!existsSync(path)) return path;
+    if (
+      lstatSync(path, { throwIfNoEntry: false }) ||
+      lstatSync(`${path}.assets`, { throwIfNoEntry: false }) ||
+      lstatSync(`${path}.partial.assets`, { throwIfNoEntry: false }) ||
+      ["-wal", "-shm", "-journal"].some(
+        (suffix) =>
+          lstatSync(path + suffix, { throwIfNoEntry: false }) ||
+          lstatSync(`${path}.partial${suffix}`, { throwIfNoEntry: false }),
+      )
+    )
+      continue;
+    try {
+      writeFileSync(`${path}.partial`, "", { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") continue;
+      throw error;
+    }
+    if (!lstatSync(path, { throwIfNoEntry: false })) return path;
+    removeFile(`${path}.partial`);
   }
 }
 
@@ -86,6 +119,7 @@ export function listBackups(dataDir: string): BackupInfo[] {
   const dir = backupsDir(dataDir);
   let names: string[];
   try {
+    if (!plainFolder(dir)) return [];
     names = readdirSync(dir).filter((n) => NAME.test(n));
   } catch {
     return [];
@@ -94,71 +128,203 @@ export function listBackups(dataDir: string): BackupInfo[] {
     .flatMap((name) => {
       try {
         const path = join(dir, name);
+        if (!plainFile(path)) return [];
         const s = statSync(path);
-        return s.isFile() ? [{ path, time: s.mtime.toISOString(), size: s.size, name }] : [];
+        const [, stamp = "", counter = "0"] = NAME.exec(name) ?? [];
+        return [
+          { path, time: s.mtime.toISOString(), size: s.size, stamp, counter: Number(counter) },
+        ];
       } catch {
         return [];
       }
     })
-    .sort((a, b) => (a.time === b.time ? (a.name < b.name ? 1 : -1) : a.time < b.time ? 1 : -1))
+    .sort((a, b) => {
+      if (a.time !== b.time) return a.time < b.time ? 1 : -1;
+      if (a.stamp !== b.stamp) return a.stamp < b.stamp ? 1 : -1;
+      return b.counter - a.counter;
+    })
     .map(({ path, time, size }) => ({ path, time, size }));
 }
 
-/** Deletes all but the newest `keep` backups. */
-function pruneBackups(dataDir: string, keep: number): void {
-  for (const b of listBackups(dataDir).slice(Math.max(1, keep))) removeFile(b.path);
+/** Also cover interrupted or orphaned asset copies when explicitly purging a file. */
+export function backupAssetRoots(dataDir: string): string[] {
+  const dir = backupsDir(dataDir);
+  if (!plainFolder(dir)) return [];
+  return readdirSync(dir).flatMap((name) => {
+    const base = name.replace(/(?:\.partial)?\.assets$/, "");
+    return name !== base && NAME.test(base) ? [join(dir, name)] : [];
+  });
+}
+
+// A database in use may have committed pages outside the main file. A file
+// copy would lose those changes, even when the source passes quick_check.
+function pendingJournal(file: string) {
+  return ["-wal", "-journal"].some((suffix) => {
+    const info = lstatSync(file + suffix, { throwIfNoEntry: false });
+    return info !== undefined && (!info.isFile() || info.nlink !== 1 || info.size > 0);
+  });
+}
+
+function snapshotRevision(file: string) {
+  if (pendingJournal(file))
+    throw new KeplerError(
+      "conflict",
+      "This backup is in use or has a pending journal. Close the other app and try again.",
+    );
+  const stat = lstatSync(file, { bigint: true });
+  if (!stat.isFile() || stat.nlink !== 1n)
+    throw new KeplerError("invalid", "Choose an original backup without links.");
+  return `${stat.dev}/${stat.ino}/${stat.size}/${stat.mtimeNs}`;
+}
+
+function copySnapshot(
+  file: string,
+  staging: string,
+  copy = (from: string, to: string) => copyFileSync(from, to, constants.COPYFILE_EXCL),
+) {
+  const before = snapshotRevision(file);
+  copy(file, staging);
+  if (before !== snapshotRevision(file))
+    throw new KeplerError("conflict", "The backup changed during restore. Try again.");
+}
+
+function wholeBackup(path: string): boolean {
+  try {
+    const copy = openConnection(path, { readonly: true });
+    try {
+      return isWhole(copy, path);
+    } finally {
+      copy.close();
+    }
+  } catch {
+    return false; // Database only, or unreadable.
+  }
+}
+
+/**
+ * Never let clock skew or equal timestamps discard the snapshot just verified. When that snapshot
+ * had to leave files out (`whole` false), the newest backup that has them all stays as well.
+ */
+function pruneBackups(dataDir: string, keep: number, published: string, whole: boolean): void {
+  const others = listBackups(dataDir).filter((b) => b.path !== published);
+  const spared = whole ? undefined : others.find((b) => wholeBackup(b.path))?.path;
+  for (const b of others.slice(Math.max(0, keep - 1))) {
+    if (b.path === spared) continue;
+    if (pendingJournal(b.path)) continue;
+    removeFile(b.path);
+    if (!existsSync(b.path)) removeAssets(b.path);
+  }
+}
+function removeAssets(path: string) {
+  const root = `${path}.assets`;
+  try {
+    if (!plainFolder(root)) return;
+    for (const name of readdirSync(root)) {
+      if (/^[0-9a-f]{64}(?:\.purged)?$/.test(name) && plainFile(join(root, name)))
+        rmSync(join(root, name));
+    }
+    rmdirSync(root); // Only when empty. Leave unrelated user files alone.
+  } catch {
+    /* A locked file can be removed later. */
+  }
 }
 
 export interface BackupOptions {
+  /** Verification is now unconditional. Retained for older callers. */
   verify?: boolean;
+  /** A restore can start with missing files. Never prune in that case. */
+  safety?: boolean;
   now?: Date;
   /** Delete the backups beyond `config.backups.keep`. Default true. */
   prune?: boolean;
 }
 
+function expireClaims(db: Store["db"]) {
+  if (db.prepare("select 1 from sqlite_master where name='handoff'").get())
+    db.exec("update handoff set claim_digest=hex(randomblob(32)) where status='in_progress'");
+}
+
 /**
  * Copies the database into <dataDir>\backups\kepler-<stamp>.db with SQLite's backup API, then keeps
- * the newest `config.backups.keep` (default 7). The copy is one self-contained file (no -wal),
+ * the newest `config.backups.keep` (default 7). The database is one file (no -wal), plus verified managed assets,
  * written under a temporary name first so a half-written file is never listed or restored.
  * The backup API copies between turns of the event loop, so this is async.
+ * `unavailable` names the workspace files that were gone, damaged or unreadable, and so left out.
  */
 export async function backupNow(
   store: Store,
   options: BackupOptions = {},
-): Promise<{ path: string }> {
+): Promise<{ path: string; unavailable: string[] }> {
   const now = options.now ?? new Date();
   const dir = backupsDir(store.dataDir);
-  mkdirSync(dir, { recursive: true });
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!plainFolder(dir))
+    throw new KeplerError("invalid", "Choose a local backups folder without links.");
+  assertWritable(store);
   const path = freshPath(dir, now);
   const partial = `${path}.partial`;
+  let unavailable: string[] = [];
   try {
-    await store.db.backup(partial);
+    const done = await store.db.backup(partial);
+    if (done.totalPages === 0 || done.remainingPages !== 0)
+      throw new KeplerError("conflict", "Backup interrupted. Try again.");
+    let checkPurges: (() => void) | undefined;
     // The copy keeps the source's WAL mode: make it one plain file that can be copied and opened read-only.
-    const copy = new Database(partial);
+    const copy = openConnection(partial);
     try {
       copy.pragma("journal_mode = delete");
-      if (options.verify && copy.pragma("quick_check", { simple: true }) !== "ok")
-        throw new KeplerError("invalid", "Backup verification failed. No cleanup was started.");
+      if (schemaVersion(copy) !== SCHEMA_VERSION)
+        throw new KeplerError("conflict", "The library changed. Restart Memento.");
+      ({ checkPurges, unavailable } = await snapshotFiles(
+        copy,
+        store.dataDir,
+        partial,
+        !!options.safety,
+      ));
       // A restored snapshot must never revive possession of an old claim.
-      if (copy.prepare("select 1 from sqlite_master where name='handoff'").get())
-        copy.exec("update handoff set claim_digest=hex(randomblob(32)) where status='in_progress'");
+      expireClaims(copy);
     } finally {
       copy.close();
     }
-    renameSync(partial, path);
-    utimesSync(path, now, now);
+    checkBackupFile(partial);
+    utimesSync(partial, now, now);
+    const keep =
+      !options.safety && options.prune !== false
+        ? readConfig(store.dataDir).backups.keep
+        : undefined;
+    const publish = () => {
+      checkPurges?.();
+      const assets = `${path}.assets`;
+      if (lstatSync(assets, { throwIfNoEntry: false }))
+        throw new KeplerError("conflict", "Another backup appeared. Try again.");
+      const hasAssets = existsSync(`${partial}.assets`);
+      if (hasAssets) renameSync(`${partial}.assets`, assets);
+      try {
+        // Unlike rename, publishing a hard link cannot replace another writer's
+        // file. The two-link interval is hidden by plainFile in listBackups.
+        linkSync(partial, path);
+      } catch (error) {
+        if (hasAssets) removeAssets(path);
+        throw error;
+      }
+      rmSync(partial);
+      if (!plainFile(path)) throw new KeplerError("conflict", "Backup interrupted. Try again.");
+      if (keep !== undefined) pruneBackups(store.dataDir, keep, path, !unavailable.length);
+    };
+    if (checkPurges || keep !== undefined) writeTx(store, publish);
+    else publish();
   } catch (error) {
     removeFile(partial);
+    removeAssets(partial);
     throw error;
   }
-  if (options.prune !== false) pruneBackups(store.dataDir, readConfig(store.dataDir).backups.keep);
-  if (options.prune !== false)
+  if (!options.safety && options.prune !== false)
     try {
       reclaim(store);
     } catch {
       /* Incomplete retention information. Retry on the next backup. */
     }
-  return { path };
+  return { path, unavailable };
 }
 
 /**
@@ -168,10 +334,25 @@ export async function backupNow(
 export async function backupIfDue(
   store: Store,
   now: Date = new Date(),
-): Promise<{ path: string } | null> {
+): Promise<{ path: string; unavailable: string[] } | null> {
   if (!readConfig(store.dataDir).backups.daily) return null;
   const newest = listBackups(store.dataDir)[0];
-  if (newest && now.getTime() - Date.parse(newest.time) < DAY_MS) return null;
+  const age = newest ? now.getTime() - Date.parse(newest.time) : Infinity;
+  if (newest && age >= 0 && age < DAY_MS) {
+    // Older releases stored just the DB. A pre-restore safety snapshot may be
+    // missing precisely the files the user recovered. Neither covers today.
+    try {
+      snapshotRevision(newest.path);
+      const copy = openConnection(newest.path, { readonly: true });
+      try {
+        if (hasAssetInventory(copy, newest.path)) return null;
+      } finally {
+        copy.close();
+      }
+    } catch {
+      /* Missing inventory or unreadable backup. Publish a verified one. */
+    }
+  }
   return await backupNow(store, { now });
 }
 
@@ -214,6 +395,7 @@ function unreadableBackup(error: unknown): KeplerError {
 
 /** Throws a KeplerError unless `file` is a healthy Kepler database this code can read. Returns its memory count. */
 function checkBackupFile(file: string): number {
+  snapshotRevision(file);
   let db: ReturnType<typeof openConnection>;
   try {
     db = openConnection(file, { readonly: true });
@@ -243,6 +425,11 @@ function checkBackupFile(file: string): number {
         },
       );
     }
+    if (db.prepare("pragma foreign_key_check").get())
+      throw new KeplerError(
+        "invalid",
+        "Backup verification found broken references. No cleanup was started.",
+      );
     return memoryCount(db);
   } catch (error) {
     if (error instanceof KeplerError) throw error;
@@ -262,12 +449,22 @@ const COPY_WAIT_MS = 200;
  * and without copying anything (it reports zero pages), so that is checked: try again a few
  * times, then answer `conflict`.
  */
-async function copyOver(file: string, live: string): Promise<void> {
+async function copyOver(file: string, live: string, assertUnchanged: () => void): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     const source = new Database(file, { readonly: true, fileMustExist: true });
     try {
-      const done = await source.backup(live, { progress: ({ totalPages }) => totalPages });
-      if (done.totalPages > 0) return;
+      assertUnchanged();
+      if (!checkDatabaseFiles(live))
+        throw new KeplerError("conflict", "The library moved during restore. Reopen Memento.");
+      const done = await source.backup(live, {
+        progress: ({ totalPages }) => {
+          // The zero-page first step acquires the destination write lock.
+          // Recheck here too, including a writer that committed between retries.
+          assertUnchanged();
+          return totalPages;
+        },
+      });
+      if (done.totalPages > 0 && done.remainingPages === 0) return;
     } finally {
       source.close();
     }
@@ -288,7 +485,7 @@ const fold = (p: string) => (process.platform === "win32" ? p.toLowerCase() : p)
  * (and nothing is pruned, so the backup being restored stays). The copy goes into the live file
  * through SQLite's backup API, in one step, so connections that are open keep working; a database
  * that another process is writing to at that moment answers `conflict` and nothing changes.
- * A backup from an older schema is migrated afterwards. Returns the backup of the state it replaced.
+ * An older schema is migrated on the private staging copy first. Returns the backup of the state it replaced.
  */
 export async function restoreBackup(
   store: Store,
@@ -299,11 +496,32 @@ export async function restoreBackup(
   const file = backupInFolder(store.dataDir, path);
   const expected = checkBackupFile(file);
 
-  const safety = await backupNow(store, { prune: false });
-  await copyOver(file, store.db.name);
-  // Migrate first: until then every other process's writes are refused. Claude may save a memory
-  // between the copy and the count, so only fewer memories than the backup had means a short copy.
-  migrate(store.db);
+  // Migrate and validate a private copy before writing a single live page.
+  const staging = join(store.dataDir, `.restore-${randomUUID()}.db`);
+  let safety: { path: string };
+  try {
+    copySnapshot(file, staging);
+    const install = stageRestore(staging, file, store.dataDir);
+    const revision = () =>
+      `${store.db.pragma("data_version", { simple: true })}/${store.db.prepare("select total_changes()").pluck().get()}`;
+    const before = revision();
+    safety = await backupNow(store, { prune: false, safety: true });
+    assertWritable(store);
+    const assertUnchanged = () => {
+      if (revision() !== before)
+        throw new KeplerError("conflict", "The library changed during restore. Try again.");
+    };
+    assertUnchanged();
+    const undo = install();
+    try {
+      await copyOver(staging, store.db.name, assertUnchanged);
+    } catch (error) {
+      undo();
+      throw error;
+    }
+  } finally {
+    removeFile(staging);
+  }
   const copied = memoryCount(store.db);
   if (copied < expected) {
     throw Object.assign(
@@ -315,6 +533,36 @@ export async function restoreBackup(
     );
   }
   return { safetyBackup: safety.path };
+}
+
+function stageRestore(staging: string, file: string, dataDir: string) {
+  if (!checkDatabaseFiles(staging)) throw new KeplerError("invalid", "Missing restore copy.");
+  if (process.platform !== "win32") chmodSync(staging, 0o600);
+  const db = openConnection(staging);
+  try {
+    migrate(db);
+    if (schemaVersion(db) !== SCHEMA_VERSION)
+      throw new KeplerError("invalid", "Incompatible backup.");
+    // Older backups may contain claims that still belong to an agent. Never
+    // restore their authority or alter the original snapshot in the process.
+    expireClaims(db);
+    // Smoke-read the tables and derived view used on startup, including old imports.
+    db.prepare("select id,display_title from session_display limit 1").get();
+    db.prepare("select id,title,body from memory limit 1").get();
+    const install = prepareAssets(db, file, dataDir);
+    // Windows accepts slash separators. On macOS a backslash is part of the name.
+    db.exec(`update session set transcript_path='transcripts/'||id||'.jsonl'
+      where transcript_path='transcripts'||char(92)||id||'.jsonl'`);
+    db.pragma("journal_mode = delete");
+    if (
+      db.pragma("quick_check", { simple: true }) !== "ok" ||
+      db.prepare("pragma foreign_key_check").get()
+    )
+      throw new KeplerError("invalid", "Backup verification failed.");
+    return install;
+  } finally {
+    db.close();
+  }
 }
 
 /** A backup Kepler made, in <dataDir>\backups, or a KeplerError saying to choose one. */
@@ -331,6 +579,8 @@ function backupInFolder(dataDir: string, path: string): string {
     );
   }
   if (!existsSync(file)) throw new KeplerError("not_found", "That backup no longer exists.");
+  if (!plainFolder(dirname(file)) || !plainFile(file))
+    throw new KeplerError("invalid", "Choose an original backup without links.");
   return file;
 }
 
@@ -356,8 +606,42 @@ function restoreFailure(error: unknown): KeplerError {
   );
 }
 
-/** For tests: how the backup is copied in, and how files are renamed and removed. */
+const recoverySuffixes = ["", "-wal", "-shm", "-journal"];
+
+/** Recovery has no SQLite connection. Refuse a stale prompt or a concurrent
+ * repair observed while preparing the replacement, before any file is moved. */
+export function guardRecoveryFiles(dataDir: string) {
+  const revision = () => {
+    try {
+      return recoverySuffixes
+        .map((suffix) => {
+          const info = lstatSync(join(dataDir, DB_FILE) + suffix, {
+            bigint: true,
+            throwIfNoEntry: false,
+          });
+          return info
+            ? `${info.dev}/${info.ino}/${info.size}/${info.mtimeNs}/${info.ctimeNs}`
+            : "-";
+        })
+        .join("|");
+    } catch {
+      return null;
+    }
+  };
+  const before = revision();
+  return () => {
+    if (!before || revision() !== before)
+      throw new KeplerError(
+        "conflict",
+        "Memento's data changed or couldn't be checked. Reopen Memento before restoring.",
+      );
+  };
+}
+
 export interface RestoreIo {
+  /** Captured when the recovery screen opened. */
+  assertUnchanged?: () => void;
+  /** Override file operations to exercise rollback failures in tests. */
   copyFile?: (from: string, to: string) => void;
   rename?: (from: string, to: string) => void;
   /** Removes one file; no error when it isn't there. */
@@ -373,7 +657,7 @@ function rollbackFailed(names: string[], mainBack: boolean): KeplerError {
   if (!mainBack) {
     return new KeplerError(
       "failed",
-      `The backup couldn't be restored, and Memento couldn't put your data file back. Your memories are safe in Memento's data folder as ${first}${names.length > 1 ? " (with its -wal and -shm files)" : ""}. Quit Memento, delete kepler.db-wal and kepler.db-shm if they are there (they belong to the copy, and would be read into your data), then rename ${first} to kepler.db, replacing any kepler.db there, and its -wal and -shm files the same way.`,
+      `Memento couldn't put the original data file back. It is kept as ${first}. Quit Memento and preserve the entire data folder. Do not delete kepler.db-wal, kepler.db-shm or kepler.db-journal. Move any replacement database and its companions to a separate folder. Only rename ${first} to kepler.db with its own matching companion files.`,
     );
   }
   return new KeplerError(
@@ -386,8 +670,7 @@ function rollbackFailed(names: string[], mainBack: boolean): KeplerError {
  * Restores a backup when the database can't be opened at all (the recovery screen). Nothing is
  * deleted: the backup is first copied in beside it as kepler.db.restoring; then kepler.db and its
  * -wal and -shm are moved aside as kepler-unreadable-<stamp>.db (a stale WAL beside the restored
- * file would damage it), the copy is renamed into place, and opening it migrates a backup from an
- * older schema. If any step fails, the copy is taken out and the moved files are put back, so
+ * file would damage it), the already migrated copy is renamed into place and reopened. If any step fails, the copy is taken out and the moved files are put back, so
  * kepler.db is never partly written (A-I2). If a put-back itself fails, the error names the kept
  * file that holds the original, and never says nothing changed (N-1). A backup from a newer Kepler
  * is refused.
@@ -400,36 +683,55 @@ export function restoreUnreadable(
   io: RestoreIo = {},
 ): { keptAs: string } {
   const { path } = restoreBackupInput.parse(raw);
+  const assertUnchanged = io.assertUnchanged ?? guardRecoveryFiles(dataDir);
+  assertUnchanged();
   const file = backupInFolder(dataDir, path);
   checkBackupFile(file);
-  const copyFile = io.copyFile ?? ((from: string, to: string) => copyFileSync(from, to));
   const rename = io.rename ?? ((from: string, to: string) => renameSync(from, to));
   const remove = io.remove ?? ((path: string) => rmSync(path, { force: true }));
 
   const live = join(dataDir, DB_FILE);
-  const staging = `${live}.restoring`;
-  const keptAs = join(dataDir, `kepler-unreadable-${stamp(now)}.db`);
-  removeFile(staging);
+  const suffixes = recoverySuffixes;
+  const usual = `${live}.restoring`;
+  const staging = suffixes.some((s) => lstatSync(usual + s, { throwIfNoEntry: false }))
+    ? `${live}.${randomUUID()}.restoring`
+    : usual;
+  const prefix = join(dataDir, `kepler-unreadable-${stamp(now)}`);
+  let keptAs = `${prefix}.db`;
+  for (
+    let n = 1;
+    suffixes.some((suffix) => lstatSync(keptAs + suffix, { throwIfNoEntry: false }));
+    n++
+  )
+    keptAs = `${prefix}-${n}.db`;
+  let install: ReturnType<typeof stageRestore>;
   try {
-    copyFile(file, staging);
+    copySnapshot(file, staging, io.copyFile);
+    checkBackupFile(staging);
+    install = stageRestore(staging, file, dataDir);
+    assertUnchanged();
   } catch (error) {
     removeFile(staging);
     throw restoreFailure(error);
   }
   const moved: [string, string][] = [];
   let placed = false;
+  let undo: (() => void) | undefined;
   try {
-    for (const suffix of ["", "-wal", "-shm"]) {
+    for (const suffix of suffixes) {
       if (!existsSync(live + suffix)) continue;
       rename(live + suffix, keptAs + suffix);
       moved.push([live + suffix, keptAs + suffix]);
     }
     rename(staging, live);
     placed = true;
-    // Opening migrates an older backup.
+    // Keep the original and its side files until both the store and files are ready.
+
+    undo = install();
     openStore({ dataDir }).close();
   } catch (error) {
     removeFile(staging);
+    undo?.();
     throw rollBack(error);
   }
   return { keptAs };
@@ -459,8 +761,20 @@ export function restoreUnreadable(
       }
     }
     if (!main) {
-      // Nothing was moved aside as the main file: only take the copy out.
-      if (placed) attempt(() => remove(live));
+      // The originals may be orphaned journals. Never put them beside the
+      // replacement, and never let a failed move look like a brand-new library.
+      if (placed && !attempt(() => remove(live))) clear = false;
+      const stuck = clear
+        ? sides.filter(([from, kept]) => !attempt(() => rename(kept, from)))
+        : sides;
+      if (!clear || stuck.length) {
+        const kept = stuck.map(([, path]) => basename(path));
+        return new KeplerError(
+          "failed",
+          "Memento couldn't undo the restore. Quit Memento and preserve the entire data folder." +
+            (kept.length ? ` The original journal files were kept as ${kept.join(", ")}.` : ""),
+        );
+      }
       return restoreFailure(error);
     }
     if (!clear || !attempt(() => rename(main[1], main[0]))) {

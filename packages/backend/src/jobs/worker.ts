@@ -419,7 +419,13 @@ export async function runWorkerCli(): Promise<DrainResult> {
       afterLease: async () => {
         startPassageBackfill(store);
         try {
-          await backupIfDue(store);
+          const backup = await backupIfDue(store);
+          if (backup?.unavailable.length)
+            appendLog(
+              store.dataDir,
+              "worker.log",
+              `daily backup left out ${backup.unavailable.length} missing or damaged files`,
+            );
         } catch (error) {
           appendLog(store.dataDir, "worker.log", `daily backup failed: ${String(error)}`);
         }

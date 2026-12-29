@@ -14,6 +14,12 @@ export default defineConfig({
     },
   ],
   test: {
+    coverage: {
+      enabled: process.env.COVERAGE === "true",
+      provider: "v8",
+      include: ["src/**/*.ts"],
+      reporter: ["text-summary", "json-summary", "lcovonly"],
+    },
     globalSetup: ["./test/global-setup.ts"],
     setupFiles: ["./test/setup.ts"],
     testTimeout: 20_000,

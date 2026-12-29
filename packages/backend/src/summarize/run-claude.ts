@@ -9,18 +9,26 @@ import type { ClaudeBin } from "../claude-paths.js";
  * never gets them. An `apiKeyHelper` in the user's settings does not apply: the run uses
  * `--setting-sources project,local`, which leaves the user's settings out.
  */
-const BILLING_ENV = [
-  "ANTHROPIC_API_KEY",
-  "ANTHROPIC_AUTH_TOKEN",
-  "ANTHROPIC_BASE_URL",
+const BLOCKED_ENV = new Set([
+  "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+  "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
   "CLAUDE_CODE_USE_BEDROCK",
+  "CLAUDE_CODE_USE_FOUNDRY",
+  "CLAUDE_CODE_USE_MANTLE",
   "CLAUDE_CODE_USE_VERTEX",
-];
+  "CLAUDE_CODE_ENABLE_TELEMETRY",
+  "OTEL_LOG_USER_PROMPTS",
+  "OTEL_LOG_TOOL_CONTENT",
+]);
 
 export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = { ...env, KEPLER_SUMMARIZER: "1" };
   // Windows variable names are case-insensitive, and a spread copy keeps the original case.
-  for (const key of Object.keys(out)) if (BILLING_ENV.includes(key.toUpperCase())) delete out[key];
+  for (const key of Object.keys(out)) {
+    const name = key.toUpperCase();
+    // Includes provider-specific credentials, endpoints, model overrides and custom headers.
+    if (name.startsWith("ANTHROPIC_") || BLOCKED_ENV.has(name)) delete out[key];
+  }
   return out;
 }
 

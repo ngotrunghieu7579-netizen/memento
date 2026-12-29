@@ -1,6 +1,6 @@
 // The Claude Code provider against the fake `claude`: a locked-down run in its own folder, and each
 // way it can end.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -43,6 +43,35 @@ async function run(
 }
 
 describe("the Claude Code provider", () => {
+  it("never launches from a linked working folder", async () => {
+    const dataDir = freshDataDir();
+    const outside = freshDataDir();
+    symlinkSync(outside, aiRunDir(dataDir), "junction");
+    const log = join(freshDataDir(), "ran.log");
+    const provider = claudeCodeProvider({
+      env: {
+        ...process.env,
+        KEPLER_CLAUDE_BIN: FAKE,
+        FAKE_CLAUDE_MODE: "result",
+        FAKE_CLAUDE_RESULT: '{"ok":true}',
+        FAKE_CLAUDE_LOG: log,
+      },
+    });
+    const result = await provider({
+      task: "summary",
+      system: "plain",
+      prompt: "private sample",
+      schema: {},
+      maxOutput: 1,
+      label: "test",
+      model: "haiku",
+      dataDir,
+    });
+    expect(existsSync(log)).toBe(false);
+    expect(result.kind).toBe("failed");
+    expect(readdirSync(outside)).toEqual([]);
+  });
+
   it("runs locked down in one fixed folder, without API credentials, and cleans up", async () => {
     const { answer, call, dataDir } = await run("result", '```json\n{"a":1}\n```', {
       ANTHROPIC_API_KEY: "env-key",

@@ -449,8 +449,11 @@ export interface HostApi {
   restartClaudeDesktop(params: NoParams): Promise<RestartResult>;
 
   // Backups, export and the search model
-  /** Copies the database into the backups folder (SQLite's backup API) and keeps the newest N. */
-  backupNow(params: NoParams): Promise<{ path: string }>;
+  /**
+   * Copies the database into the backups folder (SQLite's backup API) and keeps the newest N.
+   * `unavailable` names the workspace files that were gone or damaged, and so left out.
+   */
+  backupNow(params: NoParams): Promise<{ path: string; unavailable: string[] }>;
   /** The backups, newest first. */
   listBackups(params: NoParams): BackupInfo[];
   /**

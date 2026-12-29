@@ -245,11 +245,23 @@ test("project workspace, knowledge, sessions, handoffs and icon choices", async 
   await page.getByRole("button", { name: "No colour" }).click();
   if (MAC) {
     const book = icon.locator("[data-project-icon=book]");
-    await expect(book).toHaveCSS(
-      "color",
-      await icon.evaluate((node) => getComputedStyle(node).color),
-    );
     await expect(book).toHaveAttribute("data-color", "moss");
+    // Closing the picker animates the button's foreground. Compare the
+    // settled inherited colours in one frame, never a cached transition value.
+    await expect
+      .poll(() =>
+        icon.evaluate((node) => {
+          const glyph = node.querySelector("[data-project-icon=book]");
+          if (
+            !glyph ||
+            node.getAnimations({ subtree: true }).some((a) => a.playState === "running")
+          )
+            return false;
+          const color = getComputedStyle(node).color;
+          return color !== "rgb(185, 127, 16)" && getComputedStyle(glyph).color === color;
+        }),
+      )
+      .toBe(true);
   } else {
     await expect(icon.locator("[data-project-icon=book]")).toHaveCSS("color", "rgb(125, 125, 133)");
   }

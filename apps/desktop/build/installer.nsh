@@ -2,7 +2,7 @@
 ; nsis.include). Findings G-2 and G-21 of the beta audit, and the update fixes of 2026-12-17.
 ;
 ; 1. Memento.exe runs as the window, and also, acting as Node, as Claude's `kepler mcp` server and as
-;    the background worker. Any process started from the install folder counts: one with a window is
+;    the background worker. Both Memento.exe and Kepler.exe in that folder count. A window is
 ;    the Memento window; the others mean a Claude app (Claude Desktop, a Claude Code or Codex session)
 ;    is using Memento, or a summary is finishing.
 ;    - An update (Restart in Memento: `--updated`) or a silent install ends them all, as
@@ -43,13 +43,20 @@
   ${Else}
     StrCpy $R7 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
   ${EndIf}
+  ; A folder may contain spaces, apostrophes or other PowerShell syntax. Pass
+  ; the folder as data only, and match the two executables at this exact path.
+  System::Call 'Kernel32::SetEnvironmentVariable(t "KEPLER_INSTALL_DIR", t "$INSTDIR")i.s'
+  Pop $R8
+  ${If} $R8 == 0
+    Abort
+  ${EndIf}
   ${If} ${Silent}
   ${OrIf} ${isUpdated}
     ${Do}
       ; A window gets up to 5 s to close by itself (Memento quits as the installer starts); then every
       ; process from the install folder is ended, and the check waits up to 10 s until they are gone.
       ; "left" means one is still running (started as administrator: this installer can't end it).
-      nsExec::ExecToStack `"$R7" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d = '$INSTDIR\'; $$f = { @(Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, [StringComparison]::OrdinalIgnoreCase) }) }; $$p = & $$f; if ($$p.Count -gt 0) { $$p | Where-Object { $$_.MainWindowHandle -ne 0 } | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue; $$p = & $$f; $$p | Stop-Process -Force -ErrorAction SilentlyContinue; $$p | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }; if ((& $$f).Count -gt 0) { 'left' } else { 'none' }"`
+      nsExec::ExecToStack `"$R7" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d = $$env:KEPLER_INSTALL_DIR; $$f = { @(Get-Process -Name Memento,Kepler -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and [IO.Path]::GetDirectoryName($$_.Path) -eq $$d }) }; $$p = & $$f; if ($$p.Count -gt 0) { $$p | Where-Object { $$_.MainWindowHandle -ne 0 } | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue; $$p = & $$f; $$p | Stop-Process -Force -ErrorAction SilentlyContinue; $$p | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }; if ((& $$f).Count -gt 0) { 'left' } else { 'none' }"`
       Pop $R8 ; the exit code
       Pop $R9 ; the output
       StrCpy $R9 $R9 4
@@ -71,7 +78,7 @@
         nsExec::Exec `"$R7" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-mcp.ps1" "$INSTDIR"`
         Pop $R8
       !endif
-      nsExec::ExecToStack `"$R7" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d = '$INSTDIR\'; $$p = @(Get-Process | Where-Object { $$_.Path -and $$_.Path.StartsWith($$d, [StringComparison]::OrdinalIgnoreCase) }); if (@($$p | Where-Object { $$_.MainWindowHandle -ne 0 }).Count -gt 0) { 'window' } elseif ($$p.Count -gt 0) { 'background' } else { 'none' }"`
+      nsExec::ExecToStack `"$R7" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d = $$env:KEPLER_INSTALL_DIR; $$p = @(Get-Process -Name Memento,Kepler -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and [IO.Path]::GetDirectoryName($$_.Path) -eq $$d }); if (@($$p | Where-Object { $$_.MainWindowHandle -ne 0 }).Count -gt 0) { 'window' } elseif ($$p.Count -gt 0) { 'background' } else { 'none' }"`
       Pop $R8 ; the exit code
       Pop $R9 ; the output
       StrCpy $R9 $R9 6
@@ -88,6 +95,7 @@
       ${EndIf}
     ${Loop}
   ${EndIf}
+  System::Call 'Kernel32::SetEnvironmentVariable(t "KEPLER_INSTALL_DIR", p 0)i'
   Pop $R7
   Pop $R8
   Pop $R9

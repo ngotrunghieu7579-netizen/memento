@@ -8,8 +8,23 @@ those headings into coloured tags. A tag with no section here makes no release.
 
 ## Unreleased
 
+### Changed
+
+- New backups include managed attachments, captured transcripts and project documents. Copy the database and the matching `.db.assets` folder together. Old database-only backups still work. Memento can answer other requests between file copies and checks the new backup before removing older ones. If a file is missing or damaged, Memento backs up everything else, names what it left out after **Back up now**, and also keeps the last backup that has every file.
+- Memento verifies the local search model and tokenizer as it downloads them. Keyword search still works offline.
+- Background checks skip unchanged Codex transcripts and load summary progress faster in large libraries.
+
 ### Fixed
 
+- A restore now checks the backup and upgrades a temporary copy before replacing the library. It replaces a damaged attachment with the good copy and keeps the damaged one beside it, detects concurrent database changes and invalidates old handoff claims. If the database is missing, Memento keeps any surviving journal files for recovery.
+- Opening a newer library leaves its journal settings alone. Upgrading from a legacy data folder preserves unrelated files. Newly created libraries use private file permissions on macOS.
+- Session capture notices corrections that leave the transcript the same size, even after a later title edit.
+- Skill Sync avoids installing duplicate copies into Codex’s shared and personal folders. Existing independent copies stay in place for review. Disconnecting Claude Code preserves unrelated files in the local plugin folder.
+- Gemini CLI can connect without a blocked Electron setting. Install Node.js 24 and reconnect Gemini CLI after upgrading. Memento leaves your existing Gemini settings in place if it cannot find Node.
+- On Windows, the installer limits its process checks to Memento or Kepler running from the installation folder. A connection check now verifies the MCP response before reporting success.
+- On Windows, backups, attachments and Skill Sync work when a folder path uses a short name such as `C:\Users\JANEDO~1`. Memento no longer mistakes it for a link.
+- Memento handles broken agent requests without echoing private input, masks common credentials in logs and refuses unsafe links in managed data. AI work pauses when the saved provider choice is invalid.
+- On Mac, pressing Arrow Down quickly in search keeps focus on the result. A delayed Settings navigation no longer takes focus back from the search field. Keyboard focus is clearer in search and high contrast. Dragging a pane remembers where you released the pointer. Scrolling a long note keeps the reading panel controls within reach.
 - Session titles now skip pasted attachment details and use the actual request. Memento recovers older clipboard titles from saved transcripts when possible.
 - Beta 4 now finds Beta 4.1 through Check for updates. Future builds report when GitHub has no compatible release instead of saying the app is up to date.
 

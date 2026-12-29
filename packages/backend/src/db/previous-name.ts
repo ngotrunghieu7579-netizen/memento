@@ -14,12 +14,12 @@
 import {
   cpSync,
   existsSync,
-  mkdirSync,
+  lstatSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -31,7 +31,6 @@ const LEGACY_DB_FILE = "loom.db";
 /** Folders that are rebuilt by Connect, so they are not carried over. */
 const NOT_COPIED = new Set(["app", "claude-plugin"]);
 const PARTIAL_PREFIX = "Kepler.migrating-";
-const STALE_PARTIAL_MS = 60 * 60 * 1000;
 /** Written into the new folder so it is clear where its data came from. */
 export const MIGRATION_MARKER = ".migrated-from-loom.json";
 
@@ -49,6 +48,11 @@ const KEPLER_ENTRIES = new Set([
   "dev-checks-no-claude",
   "electron",
   "logs",
+  "attachments",
+  DB_FILE,
+  `${DB_FILE}-wal`,
+  `${DB_FILE}-shm`,
+  `${DB_FILE}-journal`,
   "models",
   "projects",
   "summarizer",
@@ -65,13 +69,15 @@ export function foreignEntries(dir: string): string[] {
   return readdirSync(dir)
     .filter((name) => {
       const key = name.toLowerCase();
-      return !KEPLER_ENTRIES.has(key) && !key.startsWith(DB_FILE);
+      return !KEPLER_ENTRIES.has(key);
     })
     .sort();
 }
 
 /** Throws NotKeplersFolderError, before anything is copied or moved, when `dir` holds anything not Kepler's. */
 function assertOnlyKeplers(dir: string): void {
+  if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink())
+    throw new NotKeplersFolderError("Memento cannot move a linked destination folder.");
   const foreign = foreignEntries(dir);
   if (foreign.length === 0) return;
   const shown = foreign.slice(0, 3).join(", ") + (foreign.length > 3 ? ", …" : "");
@@ -141,10 +147,16 @@ async function renameWithRetry(from: string, to: string): Promise<void> {
 /** The app lists backups by their name, so the old ones get the new prefix. Never overwrites. */
 function renameBackups(dir: string): void {
   const backups = join(dir, "backups");
-  if (!existsSync(backups)) return;
+  const info = lstatSync(backups, { throwIfNoEntry: false });
+  if (!info) return;
+  if (!info.isDirectory()) throw new Error("The backups folder must be a directory without links.");
   for (const name of readdirSync(backups)) {
     const m = /^loom-(\d{8}-\d{6}-\d{3}(?:-\d+)?\.db)$/.exec(name);
-    if (m && !existsSync(join(backups, `kepler-${m[1]}`))) {
+    if (
+      m &&
+      !lstatSync(join(backups, `kepler-${m[1]}`), { throwIfNoEntry: false }) &&
+      lstatSync(join(backups, name)).isFile()
+    ) {
       renameSync(join(backups, name), join(backups, `kepler-${m[1]}`));
     }
   }
@@ -173,22 +185,37 @@ function reopenFirstRun(dir: string): void {
 const stamp = (d: Date) => d.toISOString().replace(/\D/g, "").slice(0, 14);
 
 async function renameInPlace(dir: string): Promise<void> {
-  const { openConnection } = await import("./connection.js");
-  try {
-    // Fold the write-ahead log into the file first, so the three files never have to travel together.
-    const db = openConnection(join(dir, LEGACY_DB_FILE));
+  const { checkDatabaseFiles, openConnection } = await import("./connection.js");
+  // Check before the retry path too. A validation failure is not a busy checkpoint.
+  if (!checkDatabaseFiles(join(dir, LEGACY_DB_FILE)) || checkDatabaseFiles(join(dir, DB_FILE)))
+    return;
+  if (lstatSync(join(dir, "backups"), { throwIfNoEntry: false })?.isSymbolicLink())
+    throw new Error("The backups folder must be a directory without links.");
+  const source = join(dir, LEGACY_DB_FILE);
+  const target = join(dir, DB_FILE);
+  const companions = ["-wal", "-shm", "-journal"];
+  if (companions.some((suffix) => existsSync(target + suffix))) {
+    // Older versions moved the journal first. An interrupted attempt can
+    // leave the only committed pages beside the new name. Never overwrite them.
+    if (companions.some((suffix) => existsSync(source + suffix)))
+      throw new Error(
+        "Both database names have journal files. Keep them together and check the original first.",
+      );
+  } else {
+    // DELETE mode needs an exclusive lock and checkpoints the WAL. SQLite
+    // can return busy from a checkpoint without throwing. Never rename an
+    // active file or discard a journal after a failed open.
+    const db = openConnection(source, { busyTimeoutMs: 1000 });
     try {
-      db.pragma("wal_checkpoint(TRUNCATE)");
+      if (db.pragma("journal_mode = delete", { simple: true }) !== "delete")
+        throw new Error("The legacy database is still in use.");
     } finally {
       db.close();
     }
-  } catch {
-    // Another process holds it. The rename below then moves the log along, in an order a retry can finish.
+    if (companions.some((suffix) => existsSync(source + suffix)))
+      throw new Error("The legacy database is still in use.");
   }
-  for (const suffix of ["-wal", "-shm", ""]) {
-    const from = join(dir, `${LEGACY_DB_FILE}${suffix}`);
-    if (existsSync(from)) await renameWithRetry(from, join(dir, `${DB_FILE}${suffix}`));
-  }
+  await renameWithRetry(source, target);
   renameBackups(dir);
 }
 
@@ -198,20 +225,32 @@ function memoryCountOf(db: { prepare: (sql: string) => { get: () => unknown } })
 
 async function copyFolder(from: string, to: string, now: Date): Promise<number> {
   const home = dirname(to);
-  for (const name of readdirSync(home)) {
-    if (!name.startsWith(PARTIAL_PREFIX)) continue;
-    const path = join(home, name);
-    if (now.getTime() - statSync(path).mtimeMs > STALE_PARTIAL_MS) {
-      rmSync(path, { recursive: true, force: true });
-    }
-  }
-  const partial = join(home, `${PARTIAL_PREFIX}${process.pid}-${now.getTime()}`);
-  mkdirSync(partial);
+  // A similar name or an old mtime never proves we own a sibling. Only
+  // clean the exact private directory created for the current attempt.
+  const partial = mkdtempSync(join(home, PARTIAL_PREFIX));
   try {
     for (const entry of readdirSync(from, { withFileTypes: true })) {
       const name = entry.name;
       if (NOT_COPIED.has(name) || name.startsWith(LEGACY_DB_FILE)) continue;
-      cpSync(join(from, name), join(partial, name), { recursive: true });
+      const key = name.toLowerCase();
+      if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile()))
+        throw new Error("Move links and special files out of the old data folder and retry.");
+      if (
+        key === MIGRATION_MARKER ||
+        [DB_FILE, `${DB_FILE}-shm`, `${DB_FILE}-wal`, `${DB_FILE}-journal`].includes(key)
+      )
+        throw new Error(
+          "The old data folder already contains Memento data. Check both folders first.",
+        );
+      cpSync(join(from, name), join(partial, name), {
+        recursive: true,
+        filter(file) {
+          const info = lstatSync(file);
+          if (!info.isDirectory() && (!info.isFile() || info.nlink !== 1))
+            throw new Error("Move links and special files out of the old data folder and retry.");
+          return true;
+        },
+      });
     }
     renameBackups(partial);
     reopenFirstRun(partial);
@@ -223,7 +262,10 @@ async function copyFolder(from: string, to: string, now: Date): Promise<number> 
     let expected: number;
     try {
       expected = memoryCountOf(source);
-      await source.backup(join(partial, DB_FILE));
+      writeFileSync(join(partial, DB_FILE), "", { flag: "wx", mode: 0o600 });
+      const copied = await source.backup(join(partial, DB_FILE));
+      if (!copied.totalPages || copied.remainingPages)
+        throw new Error("The database copy was interrupted.");
     } finally {
       source.close();
     }
@@ -231,6 +273,8 @@ async function copyFolder(from: string, to: string, now: Date): Promise<number> 
     try {
       const check = copy.pragma("quick_check", { simple: true });
       if (check !== "ok") throw new Error(`the copy is damaged (${String(check)})`);
+      if (copy.prepare("pragma foreign_key_check").get())
+        throw new Error("The copied database contains broken references.");
       const got = memoryCountOf(copy);
       if (got !== expected) throw new Error(`the copy has ${got} memories, expected ${expected}`);
     } finally {
@@ -250,7 +294,10 @@ async function copyFolder(from: string, to: string, now: Date): Promise<number> 
     // that holds anything else is not Kepler's to move (checked before the copy too, and again here).
     if (existsSync(to)) {
       assertOnlyKeplers(to);
-      await renameWithRetry(to, `${to}.pre-migration-${stamp(now)}`);
+      const aside = `${to}.pre-migration-${stamp(now)}`;
+      if (lstatSync(aside, { throwIfNoEntry: false }))
+        throw new Error("An earlier migration folder must be kept. Retry in a moment.");
+      await renameWithRetry(to, aside);
     }
     await renameWithRetry(partial, to);
     return expected;

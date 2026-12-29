@@ -68,6 +68,7 @@ export function createUsagePing(options: UsagePingOptions): { tick: () => Promis
     try {
       await post(PING_URL, {
         method: "POST",
+        redirect: "error",
         headers: { "Content-Type": "application/json" },
         body: pingBody(version, os),
         signal: AbortSignal.timeout(PING_TIMEOUT_MS),

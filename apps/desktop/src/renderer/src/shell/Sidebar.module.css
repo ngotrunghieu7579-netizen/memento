@@ -257,7 +257,14 @@ kbd.count {
 @media (forced-colors: active) {
   .row[aria-current="page"],
   .project[data-current] {
-    outline: 1px solid Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .row[aria-current="page"]:focus-visible,
+  .project[data-current] :focus-visible {
+    outline: 3px double Highlight;
+    outline-offset: -3px;
   }
 }
 

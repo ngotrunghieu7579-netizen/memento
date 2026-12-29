@@ -178,6 +178,9 @@ describe("connect writes Kepler's one entry", () => {
       });
       const key = CONFIG_AGENT_SPECS[agent].serversKey[0] as string;
       expect(Object.keys(JSON.parse(read(agent)))).toEqual([key]);
+      // Start the configured server and complete a real stdio handshake. The
+      // external editor itself is represented by its isolated configuration.
+      expect(await verifyAgent(agent, env)).toEqual({ ok: true });
       // Connecting again changes nothing.
       expect(plan(agent)).toEqual([]);
     },
@@ -355,6 +358,102 @@ describe("the app's connect for the agents", () => {
     // Cursor's folder was made by connecting it.
     expect(status.agents?.cursor).toMatchObject({ present: true, state: "connected" });
     expect(status.agents?.zed).toMatchObject({ present: false, state: "not_connected" });
+  });
+
+  it("the installed app connects Gemini with real Node, without a blocked Electron override", async () => {
+    const store = freshStore();
+    const exe = join(root, "Memento.exe");
+    writeFileSync(exe, "");
+    write(
+      "gemini-cli",
+      JSON.stringify({
+        mcpServers: {
+          other: { command: "keep" },
+          kepler: {
+            command: exe,
+            args: [KEPLER_JS, "mcp"],
+            env: {
+              KEPLER_CLIENT: "gemini-cli",
+              KEPLER_DATA_DIR: store.dataDir,
+              ELECTRON_RUN_AS_NODE: "1",
+            },
+          },
+        },
+      }),
+    );
+    const r = createConnectRunner({
+      store,
+      target: {
+        keplerJs: KEPLER_JS,
+        nodeExe: exe,
+        electronAsNode: true,
+        env: { ...env, KEPLER_NODE_EXE: process.execPath },
+      },
+      locate: async () => null,
+      registryGitDirs: async () => [],
+    });
+    const before = read("gemini-cli");
+    expect((await r.status()).agents?.["gemini-cli"]?.state).toBe("out_of_date");
+    expect(await r.repair({ packaged: true })).toBeNull();
+    expect(read("gemini-cli")).toBe(before);
+    r.start({ clients: ["gemini-cli"] });
+    expect((await r.settled())?.clients[0]).toMatchObject({ state: "connected" });
+    const entry = readAgentEntry("gemini-cli", env);
+    expect(entry).toMatchObject({
+      command: process.execPath,
+      args: [KEPLER_JS, "mcp"],
+      env: { KEPLER_CLIENT: "gemini-cli", KEPLER_DATA_DIR: store.dataDir },
+    });
+    expect(entry).not.toHaveProperty("env.ELECTRON_RUN_AS_NODE");
+    expect(JSON.parse(read("gemini-cli")).mcpServers.other).toEqual({ command: "keep" });
+    expect((await r.status()).agents?.["gemini-cli"]).toMatchObject({
+      state: "connected",
+      matches: true,
+      verified: true,
+    });
+  });
+
+  it("keeps the existing Gemini config intact and flags it when the Node override is unusable", async () => {
+    const store = freshStore();
+    const exe = join(root, "Memento.exe");
+    const before = JSON.stringify({
+      mcpServers: {
+        kepler: {
+          command: exe,
+          args: [KEPLER_JS, "mcp"],
+          env: {
+            KEPLER_CLIENT: "gemini-cli",
+            KEPLER_DATA_DIR: store.dataDir,
+            ELECTRON_RUN_AS_NODE: "1",
+          },
+        },
+      },
+    });
+    write("gemini-cli", before);
+    for (const node of [root, join(root, "missing"), "./node"]) {
+      const target = {
+        keplerJs: KEPLER_JS,
+        nodeExe: exe,
+        electronAsNode: true,
+        env: { ...env, KEPLER_NODE_EXE: node },
+      };
+      expect(() => planAgent({ ...target, agent: "gemini-cli", dataDir: store.dataDir })).toThrow(
+        /Node/,
+      );
+      const r = createConnectRunner({
+        store,
+        target,
+        locate: async () => null,
+        registryGitDirs: async () => [],
+      });
+      expect((await r.status()).agents?.["gemini-cli"]?.state).toBe("out_of_date");
+      r.start({ clients: ["gemini-cli"] });
+      expect((await r.settled())?.clients[0]).toMatchObject({
+        state: "failed",
+        failure: { code: "gemini_node_missing" },
+      });
+      expect(read("gemini-cli")).toBe(before);
+    }
   });
 
   it("the default tap still means the Claude apps only", async () => {

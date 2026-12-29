@@ -110,7 +110,13 @@ function discover(store: Store, projectId: string | null) {
   const groups: { id: string; vector: Float32Array }[][] = [];
   const related = (a: Float32Array, b: Float32Array) => {
     let dot = 0;
-    for (let i = 0; i < a.length; i++) dot += a[i]! * b[i]!;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const x = a[i],
+        y = b[i];
+      if (x === undefined || y === undefined) return false;
+      dot += x * y;
+    }
     return dot >= 0.65;
   };
   for (const row of rows) {

@@ -9,6 +9,7 @@ node_modules/
 dist/
 out/
 release/
+/candidate/
 *.tsbuildinfo
 
 # Local data and secrets
@@ -46,3 +47,7 @@ graphify-out/
 
 # The Swift glass module, built on a Mac (scripts/build-mac-glass.mjs)
 apps/desktop/native/mac/build/
+
+# Vitest coverage and benchmark output
+coverage/
+benchmark-results/

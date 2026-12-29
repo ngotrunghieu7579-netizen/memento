@@ -102,7 +102,7 @@ function serve() {
     backupNow: () => {
       const made = backup("kepler-20261204-101500-000.db", "2026-12-04T10:15:00.000Z");
       backups = [made, ...backups];
-      return { path: made.path };
+      return { path: made.path, unavailable: ["Archive/plans/ship.md"] };
     },
     restoreBackup: () => ({ safetyBackup: `${BACKUPS}\\kepler-20261204-101600-000.db` }),
     outboundLog: () => [
@@ -228,6 +228,22 @@ afterEach(() => {
 });
 
 describe("the Settings sheet", () => {
+  it("keeps a field focused if the user starts searching before a section finishes opening", async () => {
+    renderSheet();
+    const nav = await screen.findByRole("navigation", { name: "Settings sections" });
+    const button = within(nav).getByRole("button", { name: "Connected agents" });
+    const search = screen.getByRole("searchbox", { name: "Search settings" });
+    button.focus();
+    fireEvent.click(button);
+    search.focus();
+    fireEvent.change(search, { target: { value: "backup" } });
+    await act(async () => new Promise<void>((done) => window.requestAnimationFrame(() => done())));
+    expect(document.activeElement).toBe(search);
+    fireEvent.keyDown(search, { key: "Enter" });
+    const heading = await screen.findByRole("heading", { name: "Backup", level: 2 });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+  });
+
   it("has every section, in order, in the searchable index, each its own page, with no all-caps headings", async () => {
     renderSheet();
     expect(SETTINGS.map((s) => s.section)).toEqual([
@@ -462,8 +478,10 @@ describe("Backup", () => {
     const user = userEvent.setup();
     renderSheet();
     const backups = await section("Backup");
-    // It says what a backup leaves out, with no file name.
-    expect(backups.textContent).toMatch(/not .*documents.*transcripts|documents or transcripts/i);
+    // Scope and limits are clear before copying any private data.
+    expect(backups.textContent).toMatch(/include.*documents.*transcripts.*attachments/i);
+    expect(backups.textContent).toMatch(/linked files.*settings.*credentials.*excluded/i);
+    expect(backups.textContent).toMatch(/older backups.*database/i);
     expect(backups.textContent).not.toMatch(/kepler\.db|\.json/);
     const list = () => within(backups).getAllByRole("listitem");
     await waitFor(() => expect(list()).toHaveLength(1));
@@ -471,11 +489,16 @@ describe("Backup", () => {
     await user.click(within(backups).getByRole("button", { name: "Back up now" }));
     await waitFor(() => expect(list()).toHaveLength(2));
     expect(called("backupNow")).toHaveLength(1);
+    // The files it had to leave out are named.
+    expect(backups.textContent).toContain(
+      "Backed up, without these missing or damaged files: Archive/plans/ship.md.",
+    );
 
     // Restore asks first; Cancel restores nothing.
     const restoreButtons = within(backups).getAllByRole("button", { name: /^Restore/ });
     await user.click(restoreButtons[1] as HTMLElement);
     let dialog = await screen.findByRole("alertdialog");
+    expect(dialog.textContent).toMatch(/missing files.*keeps existing/i);
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(called("restoreBackup")).toHaveLength(0);
 
@@ -667,7 +690,7 @@ describe("Backup while a long call runs (fix round 1)", () => {
   });
 
   it("Back up now stays disabled and says it is working until the host answers", async () => {
-    const answer = deferred<{ path: string }>();
+    const answer = deferred<{ path: string; unavailable: string[] }>();
     host.handlers.backupNow = () => answer.promise;
     const user = userEvent.setup();
     renderSheet();
@@ -677,7 +700,9 @@ describe("Backup while a long call runs (fix round 1)", () => {
     expect(working.getAttribute("aria-disabled")).toBe("true");
     await user.click(working);
     expect(called("backupNow")).toHaveLength(1);
-    await act(async () => answer.resolve({ path: `${BACKUPS}\\kepler-20261204-130000-000.db` }));
+    await act(async () =>
+      answer.resolve({ path: `${BACKUPS}\\kepler-20261204-130000-000.db`, unavailable: [] }),
+    );
     expect(await within(backups).findByText("Backed up.")).toBeTruthy();
   });
 });
@@ -765,33 +790,30 @@ describe("no code in Settings", () => {
   const KEPLER_PATH =
     /[A-Za-z]:\\|\.json\b|\\Kepler|kepler\.db|\.log\b|config\.|\.local\\|\bkepler (mcp|connect|import)\b/i;
 
-  it("every page, opened with its data in, has no <pre>, no <code> and no Kepler file or path", async () => {
-    host.handlers.listIgnoredPaths = () => [];
-    renderSheet();
-    for (const s of SETTINGS) {
-      await section(s.title);
-      const heading = await screen.findByRole("heading", { name: s.title, level: 2 });
-      const page = heading.closest("section") as HTMLElement;
-      // Let the page's own reads come back before looking.
+  // Give each page a cold query cache so an earlier visit cannot mask a loading failure.
+  it.each(SETTINGS)(
+    "$title, opened with its data in, has no <pre>, no <code> and no Kepler file or path",
+    async ({ title }) => {
+      host.handlers.listIgnoredPaths = () => [];
+      renderSheet();
+      const page = await section(title);
+      // Wait for this page's reads and React Query's batched notification.
+      await waitFor(() => expect(client.isFetching()).toBe(0));
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
+        await new Promise((resolve) => setTimeout(resolve, 0));
       });
-      expect(page.querySelectorAll("pre, code"), `${s.title}: <pre> or <code>`).toHaveLength(0);
-      expect(page.textContent ?? "", `${s.title}: a Memento path, file or command`).not.toMatch(
-        KEPLER_PATH,
-      );
-    }
-  });
+      expect(page.querySelectorAll("pre, code")).toHaveLength(0);
+      expect(page.textContent ?? "").not.toMatch(KEPLER_PATH);
+    },
+  );
 
   it("the data folder's location is a button, not text: About and Data folder", async () => {
     renderSheet();
     for (const name of ["Data folder", "About"]) {
       const page = await section(name);
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 60));
-      });
+      const open = await within(page).findByRole("button", { name: "Open data folder" });
+      await waitFor(() => expect(open).toHaveProperty("disabled", false));
       expect(page.textContent).not.toContain(DATA_DIR);
-      expect(within(page).getByRole("button", { name: "Open data folder" })).toBeTruthy();
     }
   });
 

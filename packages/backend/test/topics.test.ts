@@ -27,7 +27,7 @@ async function note(
   return saved(
     await saveMemory(store, caller, {
       title,
-      body: "Details about " + title,
+      body: `Details about ${title}`,
       project,
       topic,
       force: true,
@@ -166,7 +166,9 @@ it("suggests only unassigned, mutually similar memories and never writes on disc
     vec[id === ids[3] ? 1 : 0] = 1;
     put.run(BigInt(row.rowid), Buffer.from(vec.buffer));
   }
-  forgetMemory(store, "user", { id: ids[4]! });
+  const archived = ids[4];
+  if (!archived) throw Error("Missing archived topic fixture");
+  forgetMemory(store, "user", { id: archived });
   const old = listTopics(store, "user", {});
   const groups = suggest().suggestions;
   expect(groups).toHaveLength(1);

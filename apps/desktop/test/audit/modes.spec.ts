@@ -4,6 +4,7 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
+import { closeSettings, panelPage } from "../e2e/native-ui";
 import { makeSandbox, seed } from "../e2e/seed";
 import { KEPLER_JS, type LaunchOptions, launch, overflow, type Running, SHOTS } from "./harness";
 
@@ -37,7 +38,21 @@ for (const c of CASES) {
     const { page } = r;
     const dock = page.getByRole("navigation", { name: "Main" });
     await expect(dock).toBeVisible();
-    await page.waitForTimeout(2_500);
+    await expect(page.getByRole("heading", { level: 1, name: "All projects" })).toBeVisible();
+    const mainWindow = await r.app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.fromId(1);
+      if (!win) throw new Error("Missing main window");
+      return {
+        opacity: win.getOpacity(),
+        focused: win.isFocused(),
+        background: win.getBackgroundColor().toLowerCase(),
+      };
+    });
+    if (!process.env.SHOW_TEST_WINDOWS) {
+      expect(mainWindow.opacity).toBe(0);
+      expect(mainWindow.focused).toBe(false);
+    }
+    if (process.platform === "win32") expect(mainWindow.background).toBe("#08090a");
     const webgl = await page.evaluate(
       () => document.createElement("canvas").getContext("webgl2") !== null,
     );
@@ -52,26 +67,45 @@ for (const c of CASES) {
       const heading = await page
         .getByRole("heading", { level: 1 })
         .first()
-        .innerText({ timeout: 1_000 })
+        .textContent({ timeout: 1_000 })
         .catch(() => "(no h1)");
       log.push(
         `=== ${name} (viewport ${view}, h1 "${heading}")\n${out.join("\n") || "(nothing outside the window)"}`,
       );
     };
     await note("1-start");
-    for (const label of ["List", "Sessions", "Projects", "Settings"]) {
+    for (const label of ["Sessions", "Handoffs", "Skills", "All projects"]) {
       await dock.getByRole("button", { name: new RegExp(`^${label}`) }).click();
+      await expect(page.getByRole("heading", { level: 1, name: label })).toBeVisible();
       await note(`2-${label.toLowerCase()}`);
     }
-    await page.keyboard.press("Escape");
+    await dock.getByRole("button", { name: "Settings", exact: true }).click();
+    const settings = await panelPage(r.app, page, "memento-settings");
+    await expect(settings.getByRole("main", { name: "Settings" })).toBeVisible();
+    await expect(
+      settings
+        .getByRole("navigation", { name: "Settings sections" })
+        .locator('[aria-current="page"]'),
+    ).toBeInViewport();
+    await settings.screenshot({ path: join(SHOTS, `modes-${c.name}-settings.png`) });
+    await closeSettings(settings);
     await page.keyboard.press("Control+K");
-    await page.getByRole("dialog", { name: "Search everything" }).getByRole("combobox").fill("cà");
-    await note("3-palette");
-    await page.keyboard.press("Escape");
-    await page.keyboard.press("Escape");
+    const palette = await panelPage(r.app, page, "memento-search");
+    await palette
+      .getByRole("dialog", { name: "Search everything" })
+      .getByRole("combobox")
+      .fill("cà phê");
+    await expect(palette.getByRole("option", { name: /Cà phê/ }).first()).toBeVisible();
+    await palette.screenshot({ path: join(SHOTS, `modes-${c.name}-palette.png`) });
+    await palette.keyboard.press("Escape");
     await note("4-after-esc");
     log.push(`errors:\n${r.errors.join("\n") || "(none)"}`);
     appendFileSync(join(SHOTS, "modes.txt"), `${log.join("\n\n")}\n\n`);
+    expect(log.join("\n")).not.toContain("page scrolls sideways");
+    if (c.options.reducedMotion)
+      expect(
+        await page.evaluate(() => matchMedia("(prefers-reduced-motion: reduce)").matches),
+      ).toBe(true);
     expect(r.errors).toEqual([]);
   });
 }

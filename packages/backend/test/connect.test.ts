@@ -3,6 +3,7 @@ import {
   closeSync,
   copyFileSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -10,6 +11,7 @@ import {
   readFileSync,
   renameSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -29,10 +31,19 @@ import { planDesktop } from "../src/connect/claude-desktop.js";
 import {
   pluginHookCommands as allHookCommands,
   type PluginContent,
+  pluginFiles,
   readInstalledPlugin,
+  readPluginContent,
+  removePluginFiles,
+  writePluginFiles,
 } from "../src/connect/claude-plugin.js";
 import { type ConnectDeps, runConnectCommand } from "../src/connect/command.js";
-import { type DeployInput, type FrozenCopy, pruneOldCopies } from "../src/connect/deploy.js";
+import {
+  type DeployInput,
+  deployFrozen,
+  type FrozenCopy,
+  pruneOldCopies,
+} from "../src/connect/deploy.js";
 import { renderDiff } from "../src/connect/diff.js";
 import { confirm } from "../src/connect/prompt.js";
 import { claudeCodeState, claudeDesktopState } from "../src/connect/status.js";
@@ -542,7 +553,10 @@ describe("kepler connect claude-code", () => {
     const recent = join(r.appRoot, "20261130-080000-ccccccc");
     const used = join(r.appRoot, "20261102-080000-bbbbbbb");
     const old = join(r.appRoot, "20261101-080000-aaaaaaa");
-    for (const d of [old, used, recent]) mkdirSync(join(d, "dist"), { recursive: true });
+    for (const d of [old, used, recent]) {
+      mkdirSync(join(d, "dist"), { recursive: true });
+      writeFileSync(join(d, "dist", "kepler.js"), "fixture");
+    }
     writeFileSync(
       r.desktop,
       JSON.stringify({
@@ -1417,6 +1431,32 @@ describe("pruneOldCopies", () => {
     },
   );
 
+  it("preserves unrelated folders with familiar names, including interrupted cleanup names", () => {
+    const app = join(root, "app");
+    make(app);
+    for (const name of ["20260818-182000-1234567", "20260719-141510-aaaaaaa.deleting"]) {
+      mkdirSync(join(app, name));
+      writeFileSync(join(app, name, "notes.txt"), "preserve");
+    }
+    const removed = pruneOldCopies(app, join(app, stamps[0] as string), [], { now: NOW });
+    expect(removed).toHaveLength(2);
+    for (const name of ["20260818-182000-1234567", "20260719-141510-aaaaaaa.deleting"])
+      expect(readFileSync(join(app, name, "notes.txt"), "utf8")).toBe("preserve");
+  });
+
+  it("does not prune through a folder link or when a reference file cannot be checked", () => {
+    const app = join(root, "app");
+    make(app);
+    const alias = join(root, "alias");
+    symlinkSync(app, alias, "junction");
+    expect(pruneOldCopies(alias, join(alias, stamps[0] as string), [], { now: NOW })).toEqual([]);
+    const broken = join(root, "config.json");
+    mkdirSync(broken);
+    expect(pruneOldCopies(app, join(app, stamps[0] as string), [broken], { now: NOW })).toEqual([]);
+    for (const name of stamps)
+      expect(readFileSync(join(app, name, "dist", "kepler.js"), "utf8")).toEqual("x");
+  });
+
   it("deletes a copy whose .node files nobody has open", () => {
     const app = join(root, "app");
     make(app);
@@ -1438,10 +1478,24 @@ describe("pruneOldCopies", () => {
 });
 
 describe("the real copy", () => {
+  it("leaves an existing destination intact when another connect holds the same timestamp", () => {
+    const dist = join(root, "packages", "backend", "dist");
+    mkdirSync(dist, { recursive: true });
+    writeFileSync(join(dist, "kepler.js"), "fixture");
+    const appRoot = join(root, "app");
+    const dir = join(appRoot, "20261018-100000-nogit");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "notes"), "preserve");
+    process.env.PATH = root;
+    expect(() => deployFrozen({ repoRoot: root, appRoot, dir })).toThrow();
+    expect(readFileSync(join(dir, "notes"), "utf8")).toBe("preserve");
+  });
+
   it("pnpm deploy makes a copy that starts: its own doctor passes", {
     timeout: 300_000,
   }, async () => {
     const r = rig();
+    const appRoot = join(r.dataDir, "Memento & $HOMEDRIVE notes");
     const code = await runConnectCommand(
       "connect",
       [
@@ -1452,7 +1506,7 @@ describe("the real copy", () => {
         "--data-dir",
         r.dataDir,
         "--app-root",
-        r.appRoot,
+        appRoot,
       ],
       {
         env: r.env,
@@ -1464,20 +1518,21 @@ describe("the real copy", () => {
     expect(r.errors.join("")).toBe("");
     expect(code).toBe(0);
 
-    const copies = readdirSync(r.appRoot);
+    const copies = readdirSync(appRoot);
     expect(copies).toHaveLength(1);
-    const dir = join(r.appRoot, copies[0] as string);
+    const dir = join(appRoot, copies[0] as string);
     const keplerJs = join(dir, "dist", "kepler.js");
     expect(existsSync(keplerJs)).toBe(true);
     expect(r.json(r.desktop).mcpServers.kepler.args).toEqual([keplerJs, "mcp"]);
 
     const doctor = spawnSync(process.execPath, [keplerJs, "doctor"], {
-      env: { ...process.env, KEPLER_DATA_DIR: r.dataDir },
+      env: { ...process.env, KEPLER_DATA_DIR: r.dataDir, KEPLER_NO_KEYRING: "1" },
       encoding: "utf8",
       timeout: 120_000,
     });
     expect(doctor.status).toBe(0);
     expect(doctor.stdout).toContain("SQLite");
+    expect(doctor.stdout).toMatch(/Keyring:\s+skipped/);
     expect(devCheckoutDataDir(keplerJs)).toBeNull();
   });
 });
@@ -1642,6 +1697,15 @@ describe("connectTargetFor", () => {
     });
   });
 
+  it("resolves Node from an absolute PATH directory and ignores unusable overrides", () => {
+    const PATH = [".", "", `"${dirname(process.execPath)}"`].join(delimiter);
+    expect(connectTargetFor(KEPLER_JS, { PATH })?.nodeExe).toBe(process.execPath);
+    expect(connectTargetFor(KEPLER_JS, { PATH, KEPLER_NODE_EXE: "node" })).toBeNull();
+    expect(
+      connectTargetFor(KEPLER_JS, { PATH, KEPLER_NODE_EXE: dirname(process.execPath) }),
+    ).toBeNull();
+  });
+
   it("is null when there is no Node to use", () => {
     expect(connectTargetFor(KEPLER_JS, { PATH: "" })).toBeNull();
   });
@@ -1727,4 +1791,57 @@ describe("connect after the rename from Loom", () => {
     expect(existsSync(join(root, "Loom", "loom.db"))).toBe(true);
     expect(readdirSync(root).filter((n) => n.includes(".pre-migration-"))).toEqual([]);
   });
+});
+
+describe("managed Claude plugin files", () => {
+  const content: PluginContent = {
+    mcpServers: { kepler: { command: "kepler", args: ["mcp"], env: {} } },
+    hooks: {},
+  };
+  it("checks all destinations before replacing any plugin files", () => {
+    const marketplace = join(root, "claude-plugin");
+    const files = pluginFiles(marketplace);
+    const outside = join(root, "notes");
+    writeFileSync(outside, "unrelated notes");
+    const last = files.at(-1) as string;
+    mkdirSync(dirname(last), { recursive: true });
+    linkSync(outside, last);
+    expect(() => writePluginFiles(marketplace, content, "1.0.1")).toThrow(/link/i);
+    expect(readFileSync(outside, "utf8")).toBe("unrelated notes");
+    expect(files.slice(0, -1).some((f) => existsSync(f))).toBe(false);
+  });
+  it.each(["", "plugins"])("refuses a linked marketplace directory %s", (part) => {
+    const marketplace = join(root, "claude-plugin");
+    const outside = join(root, "elsewhere");
+    mkdirSync(outside);
+    if (part) mkdirSync(marketplace);
+    symlinkSync(outside, join(marketplace, part), "junction");
+    expect(() => writePluginFiles(marketplace, content, "1.0.1")).toThrow(/link/i);
+    expect(readdirSync(outside)).toEqual([]);
+  });
+  it("removes only generated files, preserving unrelated files inside the folder", () => {
+    const marketplace = join(root, "claude-plugin");
+    writePluginFiles(marketplace, content, "1.0.1");
+    const note = join(marketplace, "plugins", "kepler", "note.md");
+    writeFileSync(note, "custom");
+    removePluginFiles(marketplace);
+    expect(readFileSync(note, "utf8")).toBe("custom");
+    expect(pluginFiles(marketplace).filter((f) => existsSync(f))).toEqual([]);
+  });
+});
+
+it("rejects malformed entries and hooks in Claude Code's cache without reporting an installed plugin", () => {
+  const dir = join(root, "plugin");
+  mkdirSync(join(dir, "hooks"), { recursive: true });
+  const mcp = join(dir, ".mcp.json");
+  const hooks = join(dir, "hooks", "hooks.json");
+  writeFileSync(mcp, JSON.stringify({ mcpServers: {} }));
+  writeFileSync(hooks, JSON.stringify({ hooks: {} }));
+  expect(readPluginContent(dir)).toBeNull();
+  const entry = { command: process.execPath, args: ["kepler.js", "mcp"], env: {} };
+  writeFileSync(mcp, JSON.stringify({ mcpServers: { kepler: entry } }));
+  for (const broken of [[null], [{ hooks: 3 }], [{ hooks: [{ command: null }] }]]) {
+    writeFileSync(hooks, JSON.stringify({ hooks: { SessionStart: broken } }));
+    expect(readPluginContent(dir)).toBeNull();
+  }
 });

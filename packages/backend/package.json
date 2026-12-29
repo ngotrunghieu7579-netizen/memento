@@ -9,6 +9,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./config": "./src/config.ts",
+    "./logs": "./src/logs.ts",
     "./protocol": "./src/host/protocol.ts"
   },
   "bin": {

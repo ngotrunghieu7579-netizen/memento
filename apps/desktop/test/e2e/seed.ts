@@ -32,6 +32,16 @@ const DROP = [
   "KEPLER_DATA_DIR",
   "KEPLER_FONTS_DIR",
   "KEPLER_CLIENT",
+  "KEPLER_HANDOFF_KEY",
+  "KEPLER_FACT_SEARCH",
+  "KEPLER_FACT_MAINTENANCE",
+  "KEPLER_PASSAGE_TEST_MODELS",
+  "CLAUDE_CODE_OAUTH_TOKEN",
+  "ANTHROPIC_AUTH_TOKEN",
+  "ANTHROPIC_API_KEY",
+  "OPENAI_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
   "KEPLER_SUMMARIZER",
   "KEPLER_APP_EXE",
   "ELECTRON_RUN_AS_NODE",
@@ -71,10 +81,16 @@ export function makeSandbox(): Sandbox {
     if (value !== undefined && !DROP.includes(key)) env[key] = value;
   }
   Object.assign(env, {
+    KEPLER_NO_KEYRING: "1",
+    KEPLER_AUTO_MODELS: "0",
+    // The audit can launch a packaged app. Keep it off the real download feed.
+    KEPLER_UPDATES: "off",
     KEPLER_DATA_DIR: dataDir,
+    CLAUDE_CONFIG_DIR: claudeHome,
     KEPLER_CLAUDE_HOME: claudeHome,
     KEPLER_CLAUDE_DATA_DIR: join(root, "Claude-Data"),
     KEPLER_DESKTOP_CONFIG: join(root, "claude-desktop", "claude_desktop_config.json"),
+    CODEX_HOME: join(root, "codex-home"),
     KEPLER_CODEX_HOME: join(root, "codex-home"),
     // Cursor, Copilot, Gemini CLI, Antigravity and Zed: their files live under it, never the real profile's.
     KEPLER_AGENTS_HOME: join(root, "agents-home"),

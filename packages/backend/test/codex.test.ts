@@ -1,8 +1,8 @@
 // Codex support (2026-12-08): its client name, its rollout files read as transcripts, the sweep
 // and capture of Codex sessions, and `kepler connect codex` editing config.toml.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { captureSession, repairSessionTitle, scanStoredSession } from "../src/capture/capture.js";
 import { sweep } from "../src/capture/sweep.js";
 import {
@@ -19,6 +19,7 @@ import { listSessionRows, updateSession, writeSessionSummary } from "../src/ops/
 import { codexEntryToClaude } from "../src/transcripts/codex.js";
 import { sessionCommits } from "../src/transcripts/commits.js";
 import { condense } from "../src/transcripts/condense.js";
+import * as reading from "../src/transcripts/read.js";
 import { readTranscriptMeta } from "../src/transcripts/read.js";
 import { freshDataDir, freshStore } from "./helpers.js";
 
@@ -79,6 +80,68 @@ describe("reading a Codex rollout", () => {
 });
 
 describe("sweeping and capturing Codex sessions", () => {
+  it("skips reading captured bytes on later sweeps but discovers rewrites and missing copies", () => {
+    const store = freshStore();
+    const opts = { projectsDir: freshDataDir(), codexSessionsDir: freshDataDir() };
+    const file = placeRollout(opts.codexSessionsDir, ID);
+    const copy = join(store.dataDir, "transcripts", `${ID}.jsonl`);
+    const job = { sessionId: ID, client: "codex" as const };
+    captureSession(store, job, opts);
+    const read = vi.spyOn(reading, "readTranscriptFile");
+    try {
+      expect(sweep(store, opts)).toEqual({ queued: 0 });
+      expect(read).not.toHaveBeenCalled();
+      const old = readFileSync(file, "utf8");
+      writeFileSync(file, old.replace("dark mode", "safe mode"));
+      expect(statSync(file).size).toBe(statSync(copy).size);
+      const later = new Date(statSync(copy).mtimeMs + 3000);
+      utimesSync(file, later, later);
+      // A later title edit cannot make an earlier transcript rewrite disappear.
+      store.db
+        .prepare("update session set updated_at=? where id=?")
+        .run(new Date(later.getTime() + 60000).toISOString(), ID);
+      expect(sweep(store, opts)).toEqual({ queued: 1 });
+      expect(read).toHaveBeenCalledWith(file);
+      captureSession(store, job, opts);
+      expect(readFileSync(copy, "utf8")).toContain("safe mode");
+      utimesSync(file, 1, 1);
+      expect(sweep(store, opts)).toEqual({ queued: 0 });
+      rmSync(copy);
+      expect(sweep(store, opts)).toEqual({ queued: 1 });
+      captureSession(store, job, opts);
+      expect(readFileSync(copy, "utf8")).toEqual(readFileSync(file, "utf8"));
+    } finally {
+      read.mockRestore();
+    }
+  });
+
+  it("does not requeue an unchanged rollout if the row clock trails the filesystem", () => {
+    const store = freshStore();
+    const opts = { projectsDir: freshDataDir(), codexSessionsDir: freshDataDir() };
+    const source = placeRollout(opts.codexSessionsDir, ID);
+    const copy = join(store.dataDir, "transcripts", `${ID}.jsonl`);
+    captureSession(store, { sessionId: ID, client: "codex" }, opts);
+    const captured = new Date(Date.now() - 60000);
+    // NTFS preserves mtime on copy. VM clocks can differ from filesystem time.
+    for (const file of [source, copy]) utimesSync(file, captured, captured);
+    store.db
+      .prepare("update session set updated_at=? where id=?")
+      .run(new Date(captured.getTime() - 20).toISOString(), ID);
+    expect(sweep(store, opts).queued).toBe(0);
+    const changed = new Date(captured.getTime() + 10);
+    utimesSync(source, changed, changed);
+    expect(sweep(store, opts).queued).toBe(1);
+  });
+
+  it("rechecks imports on rollouts which changed after their first capture", () => {
+    const store = freshStore();
+    const opts = { projectsDir: freshDataDir(), codexSessionsDir: freshDataDir() };
+    placeRollout(opts.codexSessionsDir, ID);
+    captureSession(store, { sessionId: ID, client: "codex" }, opts);
+    placeRollout(opts.codexSessionsDir, ID, { imported: true });
+    expect(sweep(store, opts)).toEqual({ queued: 0 });
+  });
+
   it("links spawned threads on capture and restores the link from a stored copy", () => {
     const store = freshStore();
     const dir = freshDataDir();

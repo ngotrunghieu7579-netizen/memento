@@ -1,12 +1,12 @@
 // The backstop sweep: finds Claude Code transcripts the hooks missed or that changed since their
 // last capture, and queues a `capture_session` job for each. Runs at the start of every worker drain.
-import { type Dirent, existsSync, readdirSync, statSync } from "node:fs";
+import { type Dirent, existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { claudeProjectsDir, codexSessionsDir } from "../claude-paths.js";
 import { readConfig } from "../config.js";
 import { getMeta, setMeta } from "../db/meta.js";
 import { type Store, writeTx } from "../db/open.js";
-import { isValidSessionId, resolveInsideDataDir } from "../db/safe-ids.js";
+import { isValidSessionId, storedTranscript } from "../db/safe-ids.js";
 import { enqueue } from "../jobs/queue.js";
 import { codexMetaOf, isCodexImport } from "../transcripts/codex.js";
 import { readTranscriptFile, readTranscriptMeta, scanLines } from "../transcripts/read.js";
@@ -27,6 +27,7 @@ export const SWEEP_EVERY_MS = 15 * 60_000;
 interface SessionState {
   cwd: string | null;
   source_path: string | null;
+  transcript_path: string | null;
   ended_at: string | null;
   transcript_bytes: number;
   last_activity_at: string | null;
@@ -34,8 +35,8 @@ interface SessionState {
 }
 
 /** The top-level `<id>.jsonl` files of each project folder. Subfolders and other files are ignored. */
-function listTranscripts(projectsDir: string): { id: string; file: string }[] {
-  const found: { id: string; file: string }[] = [];
+function listTranscripts(projectsDir: string) {
+  const found: { id: string; file: string; codex: false }[] = [];
   let folders: string[];
   try {
     folders = readdirSync(projectsDir, { withFileTypes: true })
@@ -54,6 +55,7 @@ function listTranscripts(projectsDir: string): { id: string; file: string }[] {
     for (const e of entries) {
       if (e.isFile() && e.name.endsWith(".jsonl")) {
         found.push({
+          codex: false,
           id: e.name.slice(0, -".jsonl".length),
           file: join(projectsDir, folder, e.name),
         });
@@ -87,16 +89,38 @@ function listCodexRollouts(sessionsDir: string): string[] {
  * The Codex rollouts as sessions: id from their `session_meta` line. Unlinked subagent threads and Codex's
  * imports of other agents' sessions are left out, and so is anything that cannot be read.
  */
-function listCodexSessions(sessionsDir: string): { id: string; file: string; cwd?: string }[] {
-  const found: { id: string; file: string; cwd?: string }[] = [];
+function listCodexSessions(store: Store, sessionsDir: string) {
+  const found: { id: string; file: string; codex: true; checkedMtime?: number }[] = [];
+  const previous = store.db.prepare(`select transcript_path,transcript_bytes from session
+    where id=? and client='codex' and source_path=? and transcript_path is not null`);
   for (const file of listCodexRollouts(sessionsDir)) {
     try {
+      const current = lstatSync(file);
+      if (!current.isFile() || current.nlink !== 1) continue;
+      // Use the filename only as a lookup hint. Trust the captured ID only for
+      // that exact source and its unchanged private copy. Changed or new files
+      // still need the complete import and parent checks below.
+      const id = /-([a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12})\.jsonl$/i.exec(file)?.[1];
+      const row = id
+        ? (previous.get(id, file) as
+            | { transcript_path: string; transcript_bytes: number }
+            | undefined)
+        : undefined;
+      if (id && row && row.transcript_bytes === current.size && current.size > 0) {
+        const path = storedTranscript(store.dataDir, id, row.transcript_path);
+        const copy = path ? lstatSync(path, { throwIfNoEntry: false }) : undefined;
+        if (copy?.size === current.size && copy.mtimeMs >= current.mtimeMs) {
+          found.push({ id, file, codex: true, checkedMtime: current.mtimeMs });
+          continue;
+        }
+      }
       const { entries } = scanLines(readTranscriptFile(file));
       const meta = entries[0] ? codexMetaOf(entries[0]) : undefined;
       if (!meta?.id || (meta.subagent && !meta.parentSessionId) || isCodexImport(entries)) continue;
-      found.push({ id: meta.id, file, ...(meta.cwd ? { cwd: meta.cwd } : {}) });
-    } catch {
+      found.push({ id: meta.id, file, codex: true });
+    } catch (error) {
       // Missing, empty or being written: the next sweep tries again.
+      if ((error as NodeJS.ErrnoException).code?.startsWith("SQLITE_")) throw error;
     }
   }
   return found;
@@ -108,24 +132,22 @@ export function sweep(store: Store, options: SweepOptions = {}): { queued: numbe
   const { db } = store;
   const idleMs = readConfig(store.dataDir).summarizer.idleHours * HOUR_MS;
   const state = db.prepare(
-    `select cwd, source_path, ended_at, transcript_bytes, last_activity_at, updated_at
+    `select cwd, source_path, transcript_path, ended_at, transcript_bytes, last_activity_at, updated_at
      from session where id = ?`,
   );
 
   const toCapture: { id: string; file: string; recordSource: boolean; codex?: true }[] = [];
   const projects = options.projectsDir ?? claudeProjectsDir();
   const claude = listTranscripts(projects);
-  const codex = listCodexSessions(options.codexSessionsDir ?? codexSessionsDir()).map((c) => ({
-    ...c,
-    codex: true as const,
-  }));
+  const codex = listCodexSessions(store, options.codexSessionsDir ?? codexSessionsDir());
   for (const found of [...claude, ...codex]) {
     const { id, file } = found;
-    const isCodex = "codex" in found;
+    const isCodex = found.codex;
     if (!isValidSessionId(id)) continue; // not a session id: never a row or a file name
-    let stat: ReturnType<typeof statSync>;
+    let stat: ReturnType<typeof lstatSync>;
     try {
-      stat = statSync(file);
+      stat = lstatSync(file);
+      if (!stat.isFile() || stat.nlink !== 1) continue;
     } catch {
       continue;
     }
@@ -146,8 +168,27 @@ export function sweep(store: Store, options: SweepOptions = {}): { queued: numbe
       row.ended_at === null &&
       row.last_activity_at !== null &&
       now.getTime() - Date.parse(row.last_activity_at) >= idleMs;
-    // The capture sets updated_at after it has read the file, so a file written since then is newer.
-    const changed = stat.size !== row.transcript_bytes || stat.mtimeMs > Date.parse(row.updated_at);
+    // A row edit can mask a same-size rewrite. Conversely the file clock can run
+    // ahead of the database clock on Windows, where copying preserves mtime.
+    // Reuse the Codex check only if the file did not change since discovery.
+    let changed = stat.size !== row.transcript_bytes;
+    if (!changed && !(isCodex && found.checkedMtime === stat.mtimeMs)) {
+      const newerThanRow = stat.mtimeMs > Date.parse(row.updated_at);
+      if (row.transcript_path && file === row.source_path) {
+        const path = storedTranscript(store.dataDir, id, row.transcript_path);
+        if (!path) continue;
+        try {
+          const copy = lstatSync(path, { throwIfNoEntry: false });
+          changed =
+            copy?.size !== stat.size ||
+            stat.mtimeMs > copy.mtimeMs ||
+            (newerThanRow && stat.mtimeMs !== copy.mtimeMs);
+        } catch {
+          // A temporarily inaccessible file must not block other sessions.
+          continue;
+        }
+      } else changed = newerThanRow;
+    }
     if (changed || idle)
       toCapture.push({
         id,
@@ -211,7 +252,7 @@ function sourceless(store: Store, present: ReadonlySet<string>, idleBefore: numb
   for (const r of rows) {
     if (present.has(r.id) || Date.parse(r.at) > idleBefore) continue;
     if (isOwnRun(r.cwd, store.dataDir) || (r.source_path && existsSync(r.source_path))) continue;
-    const copy = r.transcript_path && resolveInsideDataDir(store.dataDir, r.transcript_path);
+    const copy = r.transcript_path && storedTranscript(store.dataDir, r.id, r.transcript_path);
     if (copy && existsSync(copy))
       gone.push({
         id: r.id,

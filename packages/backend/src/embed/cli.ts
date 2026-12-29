@@ -86,7 +86,7 @@ export async function runModelCommand(
   // Only the model's own folder goes, and only now that the user agreed.
   if (force) removeModelFiles(dataDir);
   await download(dataDir);
-  if (verifyModel(dataDir) === "corrupt") {
+  if (verifyModel(dataDir) !== "ok") {
     err("The download finished, but the model files do not check out. Run the command again.\n");
     return 1;
   }

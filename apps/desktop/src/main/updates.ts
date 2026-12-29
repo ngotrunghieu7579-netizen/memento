@@ -4,7 +4,7 @@
 //   installs on its own while the installer is unsigned.
 // - macOS: it reads latest-mac.yml and only says a new version is out; Download opens the release
 //   page. It never downloads: Squirrel.Mac would refuse to install an app that isn't signed.
-import { app, ipcMain, shell } from "electron";
+import { app, shell } from "electron";
 import { MacUpdater, NsisUpdater } from "electron-updater";
 import {
   allowsPrerelease,
@@ -21,6 +21,7 @@ import {
   updateModeFor,
 } from "../shared/updates";
 import type { HostSupervisor } from "./host";
+import { trustedIpc } from "./ipc";
 import { appendLog } from "./network-log";
 import { appWindows } from "./panels";
 
@@ -139,20 +140,20 @@ export function startUpdates(
     timer.unref();
   }
 
-  ipcMain.handle("kepler:update:get", () => snapshot);
-  ipcMain.handle("kepler:update:check", async () => {
+  trustedIpc.handle("kepler:update:get", () => snapshot);
+  trustedIpc.handle("kepler:update:check", async () => {
     await check(true);
     return snapshot;
   });
-  ipcMain.handle("kepler:update:dismiss", () => apply({ type: "dismiss" }));
+  trustedIpc.handle("kepler:update:dismiss", () => apply({ type: "dismiss" }));
   // `notify` mode: the release page, in the person's browser. Nothing is downloaded by Kepler.
-  ipcMain.handle("kepler:update:download", async () => {
+  trustedIpc.handle("kepler:update:download", async () => {
     if (snapshot.state.status !== "available") return;
     const url = releasePageUrl(snapshot.state.version);
     appendLog(dataDir, "network.log", `update page opened in the browser: ${url}`);
     await shell.openExternal(url);
   });
-  ipcMain.handle("kepler:update:restart", async () => {
+  trustedIpc.handle("kepler:update:restart", async () => {
     if (!updater || snapshot.state.status !== "ready") return;
     const { version } = snapshot.state;
     apply({ type: "restart" });

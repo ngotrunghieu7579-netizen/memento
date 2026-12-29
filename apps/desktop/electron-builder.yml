@@ -24,7 +24,7 @@ nodeGypRebuild: false
 buildDependenciesFromSource: false
 # Where the app looks for updates: this repo's GitHub Releases. The build writes resources/app-update.yml
 # from it, and latest.yml beside the installer. electron-builder never uploads anything itself: every call
-# passes --publish never, and release.yml attaches the files to a draft release.
+# passes --publish never. Only a verified version tag can publish through release.yml.
 publish:
   provider: github
   owner: ngotrunghieu7579-netizen
@@ -62,7 +62,7 @@ mac:
       arch: arm64
   artifactName: Memento-${version}-mac-${arch}.${ext}
   # "-" signs ad hoc: no certificate, but a valid signature over the whole app, which Apple silicon
-  # needs to run it. (null would skip signing altogether.) Not notarized, so Gatekeeper asks once.
+  # needs to run it. (null would skip signing altogether.) Without notarization, macOS may block the app.
   identity: "-"
   # The hardened runtime matters only for notarization, and with an ad-hoc signature it would refuse
   # the back end's native modules (library validation).

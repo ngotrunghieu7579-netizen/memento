@@ -21,11 +21,6 @@
   padding: 6px 12px;
   border-bottom: 1px solid var(--divider);
 }
-.toolbar .search {
-  flex: 0 1 288px;
-  width: auto;
-  margin: 0;
-}
 
 .browser {
   flex: 1;
@@ -69,6 +64,11 @@
     0 0 0 var(--line-width) var(--edge-2);
   color: var(--muted);
   transition: box-shadow var(--dur-fast) var(--ease);
+}
+.toolbar .search {
+  flex: 0 1 288px;
+  width: auto;
+  margin: 0;
 }
 .search:hover {
   box-shadow:

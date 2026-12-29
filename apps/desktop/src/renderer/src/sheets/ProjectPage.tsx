@@ -153,7 +153,7 @@ function Loaded({
   const [, dispatch] = useAppState();
   const title = (
     <div className={styles.words}>
-      <h2 className={styles.name} aria-labelledby={nameId}>
+      <h1 className={styles.name} aria-labelledby={nameId}>
         <InlineText
           textId={nameId}
           value={project.name}
@@ -161,7 +161,7 @@ function Loaded({
           required
           onSave={(name) => saveAsync(update, project.id, { name }, refresh)}
         />
-      </h2>
+      </h1>
     </div>
   );
   const createWork = () => {
@@ -466,7 +466,7 @@ function AboutMe({ onBack }: { onBack: () => void }) {
         <ChevronIcon />
         <ProjectIcon project={null} />
         <div className={styles.words}>
-          <h2 className={styles.name}>You &amp; General</h2>
+          <h1 className={styles.name}>You &amp; General</h1>
         </div>
 
         <button

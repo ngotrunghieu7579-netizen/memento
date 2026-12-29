@@ -1,6 +1,9 @@
 // The `capture_session` job: copies a Claude Code transcript into the data folder and brings the
 // session row up to date. Runs in the worker, never in a hook.
+import { randomUUID } from "node:crypto";
 import {
+  chmodSync,
+  constants,
   copyFileSync,
   existsSync,
   lstatSync,
@@ -11,12 +14,12 @@ import {
   statSync,
   unlinkSync,
 } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { claudeProjectsDir, codexSessionsDir } from "../claude-paths.js";
 import { readConfig } from "../config.js";
 import { getMeta } from "../db/meta.js";
 import { type Store, writeTx } from "../db/open.js";
-import { isValidSessionId, resolveInside, resolveInsideDataDir } from "../db/safe-ids.js";
+import { directFile, isValidSessionId, storedTranscript } from "../db/safe-ids.js";
 import { recordSessionCommits } from "../db/session-commits.js";
 import { isSubsession, recordParent } from "../db/session-parent.js";
 import { fallbackTitle } from "../db/session-rows.js";
@@ -73,11 +76,16 @@ export class TranscriptNotYet extends Error {
 
 /** A `.jsonl` path strictly inside Claude's projects folder (the hook's transcript_path is untrusted). */
 function isTranscriptFileIn(projectsDir: string, file: string): boolean {
-  return file.toLowerCase().endsWith(".jsonl") && resolveInside(projectsDir, file) !== null;
+  return (
+    isAbsolute(file) &&
+    file.toLowerCase().endsWith(".jsonl") &&
+    directFile(projectsDir, file) !== null
+  );
 }
 
 /** `<projectsDir>/<slug>/<sessionId>.jsonl`, the first folder that has it. */
 export function findTranscript(projectsDir: string, sessionId: string): string | null {
+  if (!isValidSessionId(sessionId)) return null;
   let folders: string[];
   try {
     folders = readdirSync(projectsDir, { withFileTypes: true })
@@ -88,13 +96,14 @@ export function findTranscript(projectsDir: string, sessionId: string): string |
   }
   for (const folder of folders) {
     const candidate = join(projectsDir, folder, `${sessionId}.jsonl`);
-    if (existsSync(candidate)) return candidate;
+    if (existsSync(candidate) && isTranscriptFileIn(projectsDir, candidate)) return candidate;
   }
   return null;
 }
 
 /** Codex's rollout of a thread: `<sessionsDir>/YYYY/MM/DD/rollout-<stamp>-<id>.jsonl`, newest day first. */
 export function findCodexRollout(sessionsDir: string, sessionId: string): string | null {
+  if (!isValidSessionId(sessionId)) return null;
   const suffix = `-${sessionId}.jsonl`;
   const dirs = (dir: string): string[] => {
     try {
@@ -118,7 +127,7 @@ export function findCodexRollout(sessionsDir: string, sessionId: string): string
           continue;
         }
         const name = names.find((n) => n.startsWith("rollout-") && n.endsWith(suffix));
-        if (name) return join(day, name);
+        if (name && isTranscriptFileIn(sessionsDir, join(day, name))) return join(day, name);
       }
   return null;
 }
@@ -130,7 +139,7 @@ function findArchivedChild(sessionsDir: string, id: string) {
     const entry = readdirSync(archive, { withFileTypes: true }).find(
       (e) => e.isFile() && e.name.startsWith("rollout-") && e.name.endsWith(`-${id}.jsonl`),
     );
-    return entry ? join(archive, entry.name) : null;
+    return entry ? directFile(archive, entry.name) : null;
   } catch {
     return null;
   }
@@ -176,11 +185,13 @@ export function syncDelegations(store: Store, options: CaptureOptions = {}) {
 
 /** Copies through a temporary file and a rename, so a reader never sees half a copy. */
 function copyTranscript(source: string, dest: string): void {
-  const temp = `${dest}.${process.pid}.tmp`;
+  const temp = `${dest}.${randomUUID()}.tmp`;
   try {
-    copyFileSync(source, temp);
+    copyFileSync(source, temp, constants.COPYFILE_EXCL);
+    chmodSync(temp, 0o600);
     renameSync(temp, dest);
   } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") throw e;
     try {
       unlinkSync(temp);
     } catch {
@@ -260,7 +271,7 @@ export function captureSession(
     }
   }
   const relative = join("transcripts", `${sessionId}.jsonl`);
-  const dest = resolveInsideDataDir(store.dataDir, relative);
+  const dest = storedTranscript(store.dataDir, sessionId, relative);
   if (!dest) return;
   // The source was moved or deleted (Codex archives them): carry on from Memento's own copy.
   const fromCopy = !source && !!known?.transcript_path && existsSync(dest);
@@ -280,17 +291,18 @@ export function captureSession(
     throw new Error(`Transcript not found for session ${sessionId}.`);
   }
 
-  // 2. Copy it, unless the stored copy is already the same size as the source.
+  // 2. Copy it, unless the stored copy has the same size and is up to date.
   let copyIsCurrent = true;
   if (source) {
     // A run of Memento's own that no hook recorded: it is not a session.
     if (!known && isOwnRun(readTranscriptMeta(source).cwd, store.dataDir)) return;
     mkdirSync(join(store.dataDir, "transcripts"), { recursive: true });
-    const sourceBytes = statSync(source).size;
+    const current = statSync(source);
+    const saved = statSync(dest, { throwIfNoEntry: false });
     copyIsCurrent =
-      known?.transcript_bytes === sourceBytes &&
-      existsSync(dest) &&
-      statSync(dest).size === sourceBytes;
+      known?.transcript_bytes === current.size &&
+      saved?.size === current.size &&
+      saved.mtimeMs >= current.mtimeMs;
     if (!copyIsCurrent) copyTranscript(source, dest);
   }
 
@@ -389,7 +401,7 @@ function sessionEvidence(store: Store, sourceDir: string, sessionId: string): Se
       return withSubagentCalls(ids, join(dirname(source), sessionId, "subagents"));
     }
     const copy = row.transcript_path
-      ? resolveInsideDataDir(store.dataDir, row.transcript_path)
+      ? storedTranscript(store.dataDir, sessionId, row.transcript_path)
       : null;
     if (!copy || !existsSync(copy)) return null;
     return toolUseIds(scanEntries(readTranscriptFile(copy)).entries);
@@ -405,13 +417,15 @@ function sessionEvidence(store: Store, sourceDir: string, sessionId: string): Se
 function withSubagentCalls(ids: Set<string>, folder: string): Set<string> {
   let names: string[] = [];
   try {
-    names = existsSync(folder) ? readdirSync(folder) : [];
+    if (!lstatSync(dirname(folder)).isDirectory() || !lstatSync(folder).isDirectory()) return ids;
+    names = readdirSync(folder);
   } catch {}
   for (const name of names) {
     if (!name.endsWith(".jsonl")) continue;
     try {
-      for (const id of toolUseIds(scanEntries(readFileSync(join(folder, name))).entries))
-        ids.add(id);
+      const file = directFile(folder, name);
+      if (!file) continue;
+      for (const id of toolUseIds(scanEntries(readFileSync(file)).entries)) ids.add(id);
     } catch {}
   }
   return ids;
@@ -432,7 +446,7 @@ export function scanStoredSession(store: Store, sessionId: string): void {
     row.transcript_path === null
   )
     return;
-  const copy = resolveInsideDataDir(store.dataDir, row.transcript_path);
+  const copy = storedTranscript(store.dataDir, sessionId, row.transcript_path);
   if (!copy || !existsSync(copy)) return;
   const { entries, codex } = scanEntries(readTranscriptFile(copy));
   const skills = row.client === "claude-code" ? skillCalls(entries) : [];
@@ -456,7 +470,7 @@ export function repairSessionTitle(store: Store, id: string): void {
     | { title: string; transcript_path: string | null; project_id: string | null }
     | undefined;
   if (!row?.transcript_path || !attachmentTitle(row.title)) return;
-  const copy = resolveInsideDataDir(store.dataDir, row.transcript_path);
+  const copy = storedTranscript(store.dataDir, id, row.transcript_path);
   if (!copy || !existsSync(copy)) return;
   const meta = readTranscriptMeta(copy);
   if (meta.sessionId !== id || meta.legacyAttachmentTitle !== row.title) return;

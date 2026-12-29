@@ -13,6 +13,10 @@ app.on("browser-window-created", (_event, win) => {
   win.setIgnoreMouseEvents(true);
   win.focus = () => {};
   win.show = () => {
+    if (win.getOpacity() !== 0) {
+      app.exit(1);
+      return;
+    }
     win.showInactive();
   };
 });
@@ -22,6 +26,26 @@ app.on("browser-window-created", (_event, win) => {
 if (process.platform === "darwin") {
   // No icon in the Dock, so a run never takes the focus or adds an app to switch to.
   app.setActivationPolicy("accessory");
+  // A panel gets the size the app asks for, even when a hosted Mac's screen is smaller. macOS still
+  // fits a new window to the screen, so its size is set again before the app places it.
+  app.on("web-contents-created", (_event, contents) => {
+    const sizes = new Map();
+    const setHandler = contents.setWindowOpenHandler.bind(contents);
+    contents.setWindowOpenHandler = (handler) =>
+      setHandler((details) => {
+        const answer = handler(details);
+        const options = answer.overrideBrowserWindowOptions;
+        if (options) {
+          options.enableLargerThanScreen = true;
+          sizes.set(details.frameName, options);
+        }
+        return answer;
+      });
+    contents.on("did-create-window", (child, { frameName }) => {
+      const { width, height } = sizes.get(frameName) ?? {};
+      if (width && height) child.setSize(width, height);
+    });
+  });
   const asked = { menu: null, alert: null };
   globalThis.__asked = asked;
   Menu.prototype.popup = function popup(options = {}) {

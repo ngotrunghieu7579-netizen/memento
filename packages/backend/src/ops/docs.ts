@@ -1,6 +1,5 @@
 // Document operations. Shared by the MCP server and the app's back-end host.
 // The file on disk is a document's current version; doc_version holds the history.
-import { join } from "node:path";
 import { z } from "zod";
 import {
   getLiveDoc,
@@ -29,7 +28,7 @@ import {
   readFileIfExists,
   writeFileAtomic,
 } from "../docs/files.js";
-import { docRelPath, projectDir } from "../docs/paths.js";
+import { docRelPath, documentPath, projectDir } from "../docs/paths.js";
 import { KeplerError } from "../errors.js";
 import { enqueue } from "../jobs/queue.js";
 import type { Caller, DocAuthor, DocEntry } from "../types.js";
@@ -164,7 +163,7 @@ export function writeDoc(store: Store, caller: Caller, raw: WriteDocInput): Writ
     // Windows paths ignore case: a write to a differently-cased path updates the same document.
     const path = existing?.path ?? requested;
     const dir = projectDir(store, project);
-    const abs = join(dir, ...path.split("/"));
+    const abs = documentPath(dir, path);
     const blocked = onDisk(path, () => pathBlocker(dir, path, "document"));
     if (blocked) throw new KeplerError("conflict", blocked);
     const now = new Date().toISOString();
@@ -261,7 +260,7 @@ export function readDoc(store: Store, _caller: Caller, raw: ReadDocInput): DocCo
   }
   const content = onDisk(
     path,
-    () => readFileIfExists(join(projectDir(store, project), ...path.split("/"))),
+    () => readFileIfExists(documentPath(projectDir(store, project), path)),
     "",
   );
   if (content === null) {
@@ -320,7 +319,7 @@ function conflict(path: string): KeplerError {
   return new KeplerError("conflict", `"${path}" is already taken. Pick another path.`);
 }
 
-const toAbs = (dir: string, path: string) => join(dir, ...path.split("/"));
+const toAbs = (dir: string, path: string) => documentPath(dir, path);
 
 /** Moves a document (file to file) or a folder of documents (folder to folder). */
 export function moveDoc(

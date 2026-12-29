@@ -1,5 +1,6 @@
 // Document paths: validation and the project's folder on disk. No zod, no ops.
-import { join } from "node:path";
+import { lstatSync } from "node:fs";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Store } from "../db/open.js";
 import { KeplerError } from "../errors.js";
 import type { Project } from "../types.js";
@@ -51,5 +52,33 @@ export function docRelPath(input: string, options: { folder?: boolean } = {}): s
 
 /** The folder that holds a project's documents. */
 export function projectDir(store: Pick<Store, "dataDir">, project: Pick<Project, "slug">): string {
-  return join(store.dataDir, "projects", project.slug);
+  if (
+    !project.slug ||
+    project.slug.includes("/") ||
+    project.slug.includes("\\") ||
+    project.slug === "." ||
+    project.slug === ".."
+  )
+    throw new KeplerError("invalid", "Invalid project directory.");
+  return documentPath(store.dataDir, join("projects", project.slug));
+}
+
+// Walk from the configured root, checking each component without resolving links.
+// realpath string equality would reject case-only renames and decomposed macOS names.
+export function documentPath(dir: string, path: string) {
+  const abs = resolve(dir, path);
+  const rel = relative(dir, abs);
+  const denied = () =>
+    new KeplerError("denied", "Use a document in the project folder without links.");
+  if (!rel || isAbsolute(rel) || rel === ".." || rel.startsWith(`..${sep}`)) throw denied();
+  let current = dir;
+  for (const part of rel.split(sep)) {
+    current = join(current, part);
+    const info = lstatSync(current, { throwIfNoEntry: false });
+    if (!info) break;
+    if (info.isSymbolicLink() || (!info.isDirectory() && (!info.isFile() || info.nlink !== 1)))
+      throw denied();
+    if (info.isFile()) break; // pathBlocker gives the caller the name of the blocking document.
+  }
+  return join(dir, path);
 }

@@ -62,6 +62,7 @@ export function watchSkills(options: SkillWatchOptions): StopSkillWatch {
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const watched = new Map<string, Watched>();
   let stopped = false;
+  let starting = true;
 
   const schedule = (key: string, run: () => void) => {
     clearTimeout(timers.get(key));
@@ -120,7 +121,9 @@ export function watchSkills(options: SkillWatchOptions): StopSkillWatch {
     if (watched.has(key)) return;
     const w: Watched = { key, dir, recursive, report, retryMs: firstRetry };
     watched.set(key, w);
-    open(w);
+    // Startup already scans the full list. A newly discovered source may have
+    // received files before fs.watch started, just like a restarted watcher.
+    if (open(w) && !starting && recursive) w.report(null);
   };
 
   /** The folders to watch for one source: the folder as found, and its real target when it is a link. */
@@ -168,6 +171,7 @@ export function watchSkills(options: SkillWatchOptions): StopSkillWatch {
     }
   };
   refresh();
+  starting = false;
 
   const stop = (() => {
     stopped = true;

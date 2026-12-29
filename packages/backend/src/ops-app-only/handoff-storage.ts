@@ -2,10 +2,12 @@ import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from "node:f
 import { join } from "node:path";
 import Database from "better-sqlite3";
 import { z } from "zod";
+import { checkDatabaseFiles } from "../db/connection.js";
 import { type Store, writeTx } from "../db/open.js";
 import { storage } from "../handoffs/attachments.js";
 import { invalid, missing } from "../handoffs/core.js";
-import { backupsDir, listBackups } from "./backup.js";
+import { backupAssetRoots, backupsDir, listBackups } from "./backup.js";
+import { DAMAGED, purgeBackupAsset } from "./backup-assets.js";
 
 export type Retained = {
   id: string;
@@ -49,6 +51,7 @@ export function retained(store: Store): Retained[] {
   const root = storage(store.dataDir);
   const all = new Map(entries(store.db).map((e) => [e.id, { ...e, backups: 0 }]));
   for (const backup of listBackups(store.dataDir)) {
+    checkDatabaseFiles(backup.path);
     const db = new Database(backup.path, { readonly: true, fileMustExist: true });
     try {
       for (const e of entries(db)) {
@@ -64,6 +67,12 @@ export function retained(store: Store): Retained[] {
   return [...all.values()].filter(
     (e) => !e.current && z.uuid().safeParse(e.id).success && existsSync(join(root, e.id)),
   );
+}
+/** The bytes, and any damaged copy a restore kept beside them. */
+function removeBytes(root: string, id: string) {
+  rmSync(join(root, id), { force: true });
+  for (const name of readdirSync(root))
+    if (name.startsWith(`${id}${DAMAGED}`)) rmSync(join(root, name), { force: true });
 }
 export function purge(store: Store, id: string) {
   const key = z.uuid().parse(id);
@@ -81,7 +90,8 @@ export function purge(store: Store, id: string) {
       invalid("Detach this file first.");
     const marker = join(root, `${key}.purged`);
     if (!existsSync(marker)) writeFileSync(marker, "purged", { flag: "wx", flush: true });
-    rmSync(join(root, key), { force: true });
+    for (const assets of backupAssetRoots(store.dataDir)) purgeBackupAsset(assets, key);
+    removeBytes(root, key);
     return { id: key };
   });
 }
@@ -103,7 +113,7 @@ export function reclaim(store: Store) {
       if (store.db.prepare("select 1 from handoff_attachment where attachment_id=?").get(e.id))
         continue;
       if (memoryReferences(store, e.id)) continue;
-      rmSync(join(root, e.id), { force: true });
+      removeBytes(root, e.id);
       store.db.prepare("delete from attachment where id=?").run(e.id);
     }
   });

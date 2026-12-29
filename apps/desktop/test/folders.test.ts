@@ -1,10 +1,11 @@
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 const spies = vi.hoisted(() => ({
   statSync: vi.fn(),
+  showItemInFolder: vi.fn(),
   openPath: vi.fn(async () => ""),
   showOpenDialog: vi.fn(),
 }));
@@ -12,7 +13,7 @@ const spies = vi.hoisted(() => ({
 // The checks touch Electron only to open a dialog or Explorer; here both are spies.
 vi.mock("electron", () => ({
   dialog: { showOpenDialog: spies.showOpenDialog },
-  shell: { openPath: spies.openPath },
+  shell: { openPath: spies.openPath, showItemInFolder: spies.showItemInFolder },
 }));
 // Real file system, but watched: a network path must never reach it.
 vi.mock("node:fs", async (importOriginal) => {
@@ -35,6 +36,7 @@ describe("which paths the window may open in Explorer", () => {
   const dir = mkdtempSync(join(tmpdir(), "kepler-folders-"));
   const file = join(dir, "a.txt");
   writeFileSync(file, "x");
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
   beforeEach(() => {
     spies.statSync.mockClear();
@@ -80,6 +82,20 @@ describe("which paths the window may open in Explorer", () => {
     expect(spies.openPath).toHaveBeenCalledWith(dir);
     await expect(openFolder(file)).rejects.toThrow("isn't there any more");
   });
+
+  it.runIf(process.platform === "darwin")(
+    "reveals application bundles without launching them, even under a folder alias",
+    async () => {
+      const app = join(dir, "Test.app");
+      mkdirSync(app);
+      const alias = join(dir, "test-folder");
+      symlinkSync(app, alias, "dir");
+      await openFolder(app);
+      await openFolder(alias);
+      expect(spies.openPath).not.toHaveBeenCalled();
+      expect(spies.showItemInFolder).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("pickFolder returns the chosen folder, null on cancel, and refuses a network folder", async () => {
     spies.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [dir] });

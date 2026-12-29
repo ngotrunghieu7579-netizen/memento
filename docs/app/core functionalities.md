@@ -1,19 +1,18 @@
 # Memento: core functionalities
 
-Updated 2026-12-20
+Updated 2026-12-26
 Status: feature inventory and implementation notes
 
-This guide covers the desktop controls, MCP tools and background jobs. See the [architecture](../architecture/README.md) for implementation details and the [desktop design system](../../apps/desktop/DESIGN.md) for navigation.
+This guide covers desktop workflows and background jobs. Some milestone tables describe original proposals. Use the [current MCP reference](../mcp.md) for the available tools, arguments and permission boundaries and the [recovery guide](../backup-recovery.md) for backup contents. See the [architecture](../architecture/README.md) for implementation details and the [desktop design system](../../apps/desktop/DESIGN.md) for navigation.
 
 ## Handoffs
 
 Save a versioned package of unfinished work for the next agent in any project or in General. In the Handoffs sheet, filter by status, search, copy the prompt for the next agent, record progress and inspect each revision. Agents claim a handoff themselves when they pick it up; the app edits open work without claiming it. Settings → Handoff permissions controls connection scopes, folder and file approvals, takeover timing, public GitHub PR status checks and permanent purge. Enter a GitHub PR URL in Pull requests to open it from the list or reader. See [the handoff contract and examples](../specs/2026-12-15-handoffs-design.md) for all twelve tools.
 
-## The main rule: Claude can do what the user can do *(Agreed)*
+## Agent access and local controls
 
-Every action on memory content that the app offers, Claude can also do through the memory server: memories, their history and links, projects and linked folders, sessions, and documents. The app is a way to *see* and fix the memory by hand; it is never the only way to change it.
+Trusted MCP clients can work with memories, their history and links, projects, sessions, skills, handoffs and managed documents. Handoff grants apply to handoffs and their references. Other knowledge is shared across the library. Some actions remain under local control.
 
-Kept out of Claude's reach, on purpose *(Proposed)*:
 - **Anything that can't be undone:** Delete forever, emptying a recycle folder, Delete forever of a skill. Claude reads transcripts and documents, so a stray instruction in them must never be able to destroy data.
 - **Managing the skill library:** archiving and restoring a skill, rescanning the skill folders and sorting all skills again. Claude can read skills and set a category, nothing more.
 - **App setup:** connecting Claude Code and Claude Desktop from the app (the `kepler connect` command is the terminal version), moving the data folder, restoring a backup.
@@ -47,7 +46,7 @@ Memento opens on All projects. See [Project knowledge](project-knowledge.md) for
 
 Claude Code and Claude Desktop both reach Memento through the same MCP tools. Tool descriptions are the main way Claude learns *when* to save, so their wording is part of the feature.
 
-All tools land in milestone 1. The list is long because of the main rule; **Builder** may fold closely related tools into one (for example archive and restore as one tool) to keep what Claude reads short, as long as every action below stays possible.
+The tables below summarize intent. For the exact schema of the installed version, request `tools/list` after connecting.
 
 ### 1.1 Memories
 
@@ -207,7 +206,7 @@ Runs without the app open, as a separate worker process started by the hooks, MC
 | Embed | Gives a memory or document chunk its meaning-vector when the model is ready. | Proposed, done | 1 |
 | Re-index documents | Re-reads Markdown files changed outside the app: a new file becomes a document, an edit becomes a version by "outside editor". Runs in the app's back end when the folder watcher reports a change, once at start, and before the Documents view lists a project (not a queued job). | Proposed, done | 5 |
 | Galaxy layout | The renderer computes positions from projects, topics, active memories and explicit links. | Built |
-| Daily backup | Copies the database, keeping the last N. | Proposed, done | 3 |
+| Daily backup | Checks the database copy and managed files before rotating normal backups. See [retention and recovery](../backup-recovery.md). | Proposed, done | 3 |
 | Embed skill | Embeds a skill's text with the local model and sorts it into a category. Waits until the model is installed. | Proposed 2026-12-14, done | 5 |
 | Review skill | For the skills the local model is unsure about: one call to the chosen AI with the skill's name and the first 8,000 characters of its file picks the category and writes a one-line summary. At most 30 a day, and within the daily limit; off with `skills.haikuReview: false`. | Proposed 2026-12-14, done; any provider 2026-12-22 | 5 |
 | Skill rescan | No job: a watcher on each skill folder rescans only what changed, and every 5 minutes a stat-only pass checks them all. Runs in the app's back end, not the worker. | Agreed 2026-12-14, done | 5 |
@@ -433,7 +432,7 @@ Real Markdown files in the project's folder. Claude reads and writes them with t
 | Download | In the background, checked against the sha512 in `latest.yml`. Differential when the old block map is there. Logged under What leaves this PC. | Agreed, done |
 | Pop-up | Bottom left, as soon as a new version is found: "Memento X is available. Downloading… N%", then "Memento X is ready. Restart to update" with **Restart**. Each can be dismissed; dismissing the download one still lets the ready one come up. No silent install while the installer is unsigned: nothing installs until Restart. | Agreed 2026-12-11, done |
 | Settings → Updates | Its own page: **Check for updates**, or **Restart to update** once ready, and one line with the answer in words (checking, up to date, downloading with a percentage, ready, or what went wrong). No other text. About keeps the version. | Agreed 2026-12-11, done |
-| Restart | Stops the back end and the worker, then runs the installer, which shows only its progress bar, and opens Memento again. The installer ends Claude's `kepler mcp` processes; Claude's configs keep pointing at valid paths (the install folder never changes). Architecture §10. | Agreed, done |
+| Restart | Stops the back end and the worker, then runs the installer, which shows only its progress bar, and opens Memento again. On Windows, the installer stops matching MCP runtimes in its own install directory. Reconnect agents after the upgrade. Architecture §10. | Agreed, done |
 | Not verified | A real update from one published release to the next: needs two releases. | Open |
 
 ### 8.2 Anonymous usage count *(2026-12-12)*

@@ -47,10 +47,17 @@ export function strandedOriginals(dataDir: string): string[] {
   } catch {
     return [];
   }
-  return names
+  const originals = names
     .filter((n) => /^kepler-unreadable-.+\.db$/.test(n))
     .sort()
     .reverse();
+  // A crash can strand just the companions when the original DB was already missing.
+  return originals.length
+    ? originals
+    : names
+        .filter((n) => /^kepler-unreadable-.+\.db-(wal|shm|journal)$/.test(n))
+        .sort()
+        .reverse();
 }
 
 export interface Store {
@@ -72,13 +79,13 @@ export function openStore(options: OpenStoreOptions = {}): Store {
   const dataDir = options.dataDir ?? resolveDataDir();
   // Never start an empty store beside data that has not been moved over yet (see previous-name.ts).
   assertNoPendingLegacy({ dataDir });
-  mkdirSync(dataDir, { recursive: true });
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const file = join(dataDir, DB_FILE);
   const kept = strandedOriginals(dataDir);
   if (kept.length > 0) throw new StrandedDataError(kept);
 
   const { busyTimeoutMs } = options;
-  let db = openConnection(file, { busyTimeoutMs });
+  let db = openConnection(file, { busyTimeoutMs, walThroughVersion: SCHEMA_VERSION });
   let readOnly = false;
   let newer: boolean;
   try {

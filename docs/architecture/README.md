@@ -2,6 +2,24 @@
 
 The desktop opens on [All projects](../app/core%20functionalities.md). The Electron window and MCP server share the existing Kepler data directory. The executable command remains `kepler`. Theme and zoom live in the local Electron profile. See [development](../development.md) for current build and release instructions.
 
+## Current runtime boundaries
+
+The blueprint below preserves the original design discussion. For implementation questions start with these entry points and the [later decisions](../decisions.md). The old space view, local contradiction model and a number of earlier plans no longer describe the shipping workflow.
+
+| Boundary | Implementation and invariants |
+| --- | --- |
+| Desktop | [Main](../../apps/desktop/src/main/index.ts) owns the window lifecycle, native controls, permissions and the backend process. The sandboxed renderer uses the preload bridge. [IPC checks](../../apps/desktop/src/main/ipc.ts) bind privileged calls to a registered window and its main document. Mac materials live in the [Swift module](../../apps/desktop/native/mac). |
+| Clients | [MCP over stdio](../../packages/backend/src/mcp/stdio.ts) and the [desktop host](../../packages/backend/src/host/host.ts) share backend operations. Only the desktop host exposes application settings, credential management, backup, restore and permanent deletion. Client names provide attribution. The [connection plan](../../packages/backend/src/connect/agents.ts) uses standalone Node for Gemini CLI, which rejects the Electron environment override. Changing to that runtime requires a user reconnect. The [tool reference](../mcp.md) explains handoff tokens and separate file grants. |
+| Database | [Opening a store](../../packages/backend/src/db/open.ts) checks for pending legacy moves and stranded originals. [Migrations](../../packages/backend/src/db/migrate.ts) run in one exclusive transaction and recheck the version under the lock. Writers use immediate transactions and reject stale schemas. Keep transactions synchronous. SQLite WAL permits concurrent readers while serializing writers. Memory row IDs link the text, search and vector state. Preserve them on restore. |
+| Recovery | The [backup operation](../../packages/backend/src/ops-app-only/backup.ts) uses SQLite's [online backup API](https://www.sqlite.org/backup.html). Managed bytes have a [separate inventory](../../packages/backend/src/ops-app-only/backup-assets.ts) in the snapshot. Live recovery stages the migration, checks integrity, makes a safety snapshot and rechecks the live revision before replacing pages. [Recovery guarantees](../backup-recovery.md) cover independent file edits, purge markers and interrupted copies. |
+| Capture and jobs | Client hooks and the [backstop sweep](../../packages/backend/src/capture/sweep.ts) queue capture. [Capture](../../packages/backend/src/capture/capture.ts) validates the source and private transcript paths. The [worker](../../packages/backend/src/jobs/worker.ts) uses a lease, job claims and retry state. Do not hold a SQLite transaction across a network request. |
+| Retrieval and AI | Keyword search is local. The [pinned model](../../packages/backend/src/embed/download.ts) supplies optional local vectors. [Passage retrieval](../../packages/backend/src/embed/passages.ts) defaults off. [AI requests](../../packages/backend/src/ai/ask.ts) check the configured provider, consent and usage reservations. [Maintenance](../../packages/backend/src/maintenance/library.ts) rechecks evidence and supports undo. Opting into sorting is separate from opting into autonomous maintenance. |
+| Release | The app ID remains `app.kepler.desktop` and the default profile remains `Kepler`. The [release verifier](../../scripts/ci/release.mjs) validates both platform manifests and binary contents. See [development](../development.md) for branch protection, version ordering, release channels and package rehearsal. |
+
+### Why the test order matters
+
+The backend test bootstrap builds its CLI. A running Electron process or worker may still import a chunk from that build. Finish the backend tests, build again and then run desktop tests. Run stress tests and package creation sequentially with those operations. Test workspaces must be independent of installed data, credentials and agent profiles.
+
 ## Original architecture blueprint
 
 Date: 2026-12-02

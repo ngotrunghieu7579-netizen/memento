@@ -24,6 +24,12 @@ async function drag(page: Page, label: string, dx: number): Promise<number> {
   await page.mouse.down();
   await page.mouse.move(x + dx, y, { steps: 4 });
   await page.mouse.up();
+  // A move can be committed on the frame after the mouse was released.
+  await expect(edge).not.toHaveAttribute("data-dragging", "");
+  await page.evaluate(
+    () =>
+      new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+  );
   const to = await edge.boundingBox();
   return Math.round((to?.x ?? 0) - from.x);
 }
@@ -70,7 +76,23 @@ test("panes resize, close and stay as they were left", async () => {
       });
     let app = await launch();
     try {
-      let page = await app.firstWindow();
+      // A VM can initially constrain the window to its small virtual display.
+      // Test the expanded panes at Memento's designed default on both launches.
+      const desktopPage = async () => {
+        const first = await app.firstWindow();
+        const win = await app.browserWindow(first);
+        await expect
+          .poll(async () => {
+            await win.evaluate((w) => {
+              if (w.isMaximized()) w.unmaximize();
+              w.setSize(1180, 760);
+            });
+            return first.evaluate(() => innerWidth);
+          })
+          .toBeGreaterThanOrEqual(1150);
+        return first;
+      };
+      let page = await desktopPage();
       let nav = page.getByRole("navigation", { name: "Main" });
       const toggle = (name: string) => page.getByRole("button", { name, exact: true });
 
@@ -154,7 +176,7 @@ test("panes resize, close and stay as they were left", async () => {
 
       await app.close();
       app = await launch();
-      page = await app.firstWindow();
+      page = await desktopPage();
       nav = page.getByRole("navigation", { name: "Main" });
       await nav.getByRole("button", { name: /^Skills\b/ }).click();
       await expect(page.getByRole("option", { name: /^review/ })).toBeVisible();

@@ -30,6 +30,14 @@ import { BACKUP_COPY } from "./settings-copy";
 const megabytes = (bytes: number) =>
   `${(bytes / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 1 })} MB`;
 
+/** Names up to three files the backup had to leave out, so the user can put them back. */
+function backedUp(unavailable: string[]) {
+  if (!unavailable.length) return BACKUP_COPY.backedUp;
+  const rest = unavailable.length - 3;
+  const names = unavailable.slice(0, 3).join(", ") + (rest > 0 ? ` and ${rest} more` : "");
+  return `${BACKUP_COPY.backedUpWithout} ${names}.`;
+}
+
 /** How many to keep: typed, then saved when the field is left or Enter is pressed. */
 function KeepField({
   keep,
@@ -124,9 +132,8 @@ function useRestore() {
 }
 
 /**
- * Backups of the database, restoring one, and exporting everything. A backup holds the memories,
- * projects, sessions and summaries only; the copy says so, so nobody counts on it for their
- * documents or transcripts. No file names or paths are shown: the list is by date.
+ * The list shows dates and database sizes. Assets are stored alongside each new
+ * database snapshot, so the file size alone is not the total space used.
  */
 export function BackupSection() {
   const backups = useBackups();
@@ -167,9 +174,7 @@ export function BackupSection() {
 
   return (
     <Section id="backup">
-      <p className={styles.intro}>
-        Backups include memories, projects and session records. {BACKUP_COPY.excludes}
-      </p>
+      <p className={styles.intro}>{BACKUP_COPY.scope}</p>
 
       <ReadError what="the backup settings" queries={[settings, backups]} />
       <Rows>
@@ -219,7 +224,7 @@ export function BackupSection() {
         </SettingRow>
       </Rows>
       <ErrorText error={setSettings.error} />
-      <Result>{backupNow.data ? BACKUP_COPY.backedUp : ""}</Result>
+      <Result>{backupNow.data ? backedUp(backupNow.data.unavailable) : ""}</Result>
       <ErrorText error={backupNow.error} stillRunning={BACKUP_COPY.backupStillRunning} />
 
       <h3 className={styles.subheading}>Backups</h3>
@@ -229,7 +234,8 @@ export function BackupSection() {
           {list.map((b) => (
             <li key={b.path}>
               <span className={styles.what}>
-                {formatWhen(b.time)} <span className={styles.size}>{megabytes(b.size)}</span>
+                {formatWhen(b.time)}{" "}
+                <span className={styles.size}>{megabytes(b.size)} database</span>
               </span>
               <button
                 type="button"

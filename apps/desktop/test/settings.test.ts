@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { linkSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -7,6 +7,7 @@ import {
   readFirstRunDone,
   readGraphicsQuality,
   readOnboarding,
+  readUsagePing,
   writeFirstRunDone,
   writeGraphicsQuality,
   writeOnboarding,
@@ -84,6 +85,25 @@ describe("writing config.json (R25)", () => {
       expect(() => writeGraphicsQuality(dir, "low")).toThrow(/config\.json.*left it alone/);
       expect(readFileSync(join(dir, "config.json"), "utf8")).toBe(text);
     }
+  });
+
+  it("shares the back end's byte order mark handling without following an old staging file", () => {
+    const dir = fresh();
+    const untouched = join(dir, "unrelated");
+    writeFileSync(untouched, "unchanged");
+    linkSync(untouched, join(dir, `config.json.${process.pid}.tmp`));
+    writeFileSync(
+      join(dir, "config.json"),
+      '\uFEFF{"firstRunDone":true,"ai":{"provider":"openai"}}',
+    );
+    expect(readFirstRunDone(dir)).toBe(true);
+    writeGraphicsQuality(dir, "high");
+    expect(readFileSync(untouched, "utf8")).toBe("unchanged");
+    expect(config(dir)).toEqual({
+      firstRunDone: true,
+      graphicsQuality: "high",
+      ai: { provider: "openai" },
+    });
   });
 
   it("creates a missing file and folder, and leaves no temporary file behind", () => {
@@ -170,4 +190,15 @@ describe("onboarding setting", () => {
     expect(() => writeOnboarding(dir, { checklistDismissed: true })).toThrow(/left it alone/);
     expect(readFileSync(join(dir, "config.json"), "utf8")).toBe("[1]");
   });
+});
+
+it("never inherits usage opt-in through linked settings", () => {
+  const dir = fresh();
+  const file = join(dir, "config.json");
+  const outside = join(fresh(), "other");
+  writeFileSync(outside, JSON.stringify({ usagePing: true, firstRunDone: true }));
+  linkSync(outside, file);
+  expect(readUsagePing(dir)).toEqual({ enabled: false, lastSent: null });
+  expect(readFirstRunDone(dir)).toBe(false);
+  expect(() => writeFirstRunDone(dir)).toThrow(/link/i);
 });

@@ -1,5 +1,7 @@
 # Local contradiction detection • 15 December 2026
 
+> **Historical experiment.** Local NLI was retired in migration 26. The recommendations below describe that earlier implementation. For current behavior see [conflicting memories](../app/conflicting-memories.md) and the [retrieval and maintenance evaluation](stabilization.md).
+
 ## Choosing a model
 
 For English memories, **DeBERTa v3 small** uses a 181 MB download and caught more English contradictions here. For Vietnamese or mixed libraries choose **mDeBERTa v3 base XNLI** (355 MB). It made fewer false accusations across languages, but missed many real disagreements. Both run on a CPU. These are prompts for human review. Silence does not imply agreement.

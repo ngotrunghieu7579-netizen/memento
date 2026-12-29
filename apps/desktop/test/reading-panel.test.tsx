@@ -377,11 +377,15 @@ afterEach(() => {
 
 describe("reading", () => {
   it("reads title and body in the memory type and metadata in the app's sans", async () => {
-    seed().start();
+    const host = seed().start();
     renderApp();
-    const title = await screen.findByRole("heading", { name: "Cà phê sữa đá" });
-    const body = screen.getByText("Uống mỗi sáng ☕");
-    const meta = screen.getByText(/^Saved by Claude, /);
+    // The host answers over a real MessageChannel. Wait for the selected
+    // record before querying its reader, independent of sidebar rendering.
+    await waitFor(() => expect(host.last("getMemory")).toMatchObject({ id: "m1" }));
+    const reader = within(screen.getByRole("complementary", { name: "Memory" }));
+    const title = await reader.findByRole("heading", { name: "Cà phê sữa đá" });
+    const body = reader.getByText("Uống mỗi sáng ☕");
+    const meta = reader.getByText(/^Saved by Claude, /);
 
     // jsdom's import.meta.url isn't a file URL; the tests run from apps/desktop.
     const css = readFileSync(resolve("src/renderer/src/panel/ReadingPanel.module.css"), "utf8");
@@ -681,12 +685,26 @@ describe("editing in place", () => {
     const user = userEvent.setup();
     renderApp();
     await screen.findByRole("heading", { name: "Cà phê sữa đá" });
-    await user.selectOptions(screen.getByRole("combobox", { name: "Kind" }), "decision");
+    const kind = screen.getByRole("combobox", { name: "Kind" });
+    const project = screen.getByRole("combobox", { name: "Project" });
+    const pinned = screen.getByRole("checkbox", { name: /Pinned/ });
+    // The host sees a write before the panel receives the reply. The other
+    // controls stay disabled until that reply arrives and the view refreshes.
+    await user.selectOptions(kind, "decision");
     await waitFor(() => expect(host.last("updateMemory")).toEqual({ id: "m1", kind: "decision" }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "Project" }), "");
+    await waitFor(() => {
+      expect(kind).toHaveProperty("value", "decision");
+      expect(project).toHaveProperty("disabled", false);
+    });
+    await user.selectOptions(project, "");
     await waitFor(() => expect(host.last("updateMemory")).toEqual({ id: "m1", project: null }));
-    await user.click(screen.getByRole("checkbox", { name: /Pinned/ }));
+    await waitFor(() => {
+      expect(project).toHaveProperty("value", "");
+      expect(pinned).toHaveProperty("disabled", false);
+    });
+    await user.click(pinned);
     await waitFor(() => expect(host.last("updateMemory")).toEqual({ id: "m1", pinned: true }));
+    await waitFor(() => expect(pinned).toHaveProperty("checked", true));
     expect(store.versions.get("m1")?.length).toBe(4);
   });
 
@@ -1326,6 +1344,8 @@ describe("the ⋯ menu", () => {
     await user.click(screen.getByRole("button", { name: "More actions" }));
     await user.click(screen.getByRole("menuitem", { name: "Merge with…" }));
     await user.type(screen.getByRole("searchbox", { name: /Find a memory/ }), "coffee");
+    // Let the debounced search reach the host before scanning the whole panel for its result.
+    await waitFor(() => expect(host.last("search")).toMatchObject({ query: "coffee" }));
     await user.click(await screen.findByRole("button", { name: /Coffee order/ }));
     const text = await screen.findByRole("textbox", { name: "Combined text" });
 

@@ -1,5 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -14,7 +22,13 @@ import {
   locateClaude,
   resolveClaudeBin,
 } from "../src/claude-paths.js";
-import { readConfig, writeAiConfig, writeBackupConfig } from "../src/config.js";
+import {
+  readAiChoice,
+  readConfig,
+  updateConfigFile,
+  writeAiConfig,
+  writeBackupConfig,
+} from "../src/config.js";
 import { appendLog } from "../src/logs.js";
 import { freshDataDir } from "./helpers.js";
 
@@ -88,6 +102,13 @@ describe("readConfig", () => {
       topics: { agentsMayCreate: false },
     });
     expect(readFileSync(join(dir, "logs", "config.log"), "utf8")).toMatch(/config\.json/);
+  });
+
+  it("does not log the parse error's excerpt of settings text", () => {
+    const dir = freshDataDir();
+    writeFileSync(join(dir, "config.json"), "private-marker-314159");
+    readConfig(dir);
+    expect(readFileSync(join(dir, "logs", "config.log"), "utf8")).not.toContain("private");
   });
 
   it("logs a broken config once, however often it is read (G-30)", () => {
@@ -491,6 +512,45 @@ describe("desktopConfigCandidates", () => {
 
 describe("config writers (R25: a config.json that is not a JSON object is never replaced)", () => {
   const file = (dir: string) => join(dir, "config.json");
+
+  it("rejects a linked config instead of using consent from an unrelated file", () => {
+    const dir = freshDataDir();
+    const outside = join(freshDataDir(), "config.json");
+    const raw = JSON.stringify({
+      ai: { provider: "claude-code", upkeep: "claude-code", autonomous: true },
+    });
+    writeFileSync(outside, raw);
+    linkSync(outside, file(dir));
+    expect(readAiChoice(dir)).toMatchObject({ unreadable: true, ai: { upkeep: null } });
+    expect(() => writeBackupConfig(dir, { keep: 8 })).toThrow(/link/i);
+    expect(readFileSync(outside, "utf8")).toBe(raw);
+    expect(statSync(outside).nlink).toBe(2);
+  });
+
+  it.each([true, false])("preserves an intervening settings write (existing %s)", (existing) => {
+    const dir = freshDataDir();
+    if (existing) writeFileSync(file(dir), JSON.stringify({ usagePing: false }));
+    expect(() =>
+      updateConfigFile(dir, (current) => {
+        writeBackupConfig(dir, { keep: 5 });
+        return { ...current, firstRunDone: true };
+      }),
+    ).toThrow(/changed/i);
+    expect(readConfig(dir).backups.keep).toBe(5);
+    expect(JSON.parse(readFileSync(file(dir), "utf8")).firstRunDone).toBeUndefined();
+    expect(readdirSync(dir)).toEqual(["config.json"]);
+  });
+
+  it("a pre-existing staging path cannot divert settings writes", () => {
+    const dir = freshDataDir();
+    const untouched = join(dir, "unrelated");
+    writeFileSync(untouched, "unchanged");
+    linkSync(untouched, `${file(dir)}.${process.pid}.tmp`);
+    writeBackupConfig(dir, { keep: 4 });
+    expect(readFileSync(untouched, "utf8")).toBe("unchanged");
+    expect(readConfig(dir).backups.keep).toBe(4);
+    if (process.platform !== "win32") expect(statSync(file(dir)).mode & 0o077).toBe(0);
+  });
 
   it("writeBackupConfig refuses broken JSON and JSON that is not an object, and leaves the file as it was", () => {
     for (const text of ['{ "summarizer": { "claudePath": "C:/x/claude.exe" ', "[1,2]", "null"]) {

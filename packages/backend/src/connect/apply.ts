@@ -1,15 +1,14 @@
 // What `kepler connect` changes, and how a change is written.
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
-  constants,
-  copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -349,7 +348,8 @@ function backUp(path: string, now: Date): string {
   for (let n = 1; ; n++) {
     const target = n === 1 ? base : `${base}-${n}`;
     try {
-      copyFileSync(path, target, constants.COPYFILE_EXCL);
+      // Agent settings can contain credentials. Do not copy a world-readable source mode.
+      writeFileSync(target, readFileSync(path), { flag: "wx", mode: 0o600, flush: true });
       return target;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST" || n > 1000) throw error;
@@ -359,7 +359,14 @@ function backUp(path: string, now: Date): string {
 
 /** `after` was worked out before the prompt and the copy: if somebody wrote the file since, don't overwrite them. */
 function assertUnchanged(change: FileChange): void {
-  const current = !existsSync(change.path)
+  const info = lstatSync(change.path, { throwIfNoEntry: false });
+  if (info && (!info.isFile() || info.nlink !== 1))
+    throw new ConnectFailure(
+      "config_locked",
+      "Memento left a linked or special settings file unchanged.",
+      { path: change.path },
+    );
+  const current = !info
     ? null
     : change.raw
       ? readFileSync(change.path, "utf8")
@@ -383,7 +390,15 @@ export function pruneBackups(path: string, keep = BACKUPS_KEPT): void {
     // Newest first by name: the stamp, then -2, -3… within one second. (A copy keeps the original's
     // modified time on Windows, so the time can't tell.)
     const backups = readdirSync(dir)
-      .filter((f) => f.toLowerCase().startsWith(prefix) && statSync(join(dir, f)).isFile())
+      .filter((f) => {
+        if (
+          !f.toLowerCase().startsWith(prefix) ||
+          !/^\d{8}-\d{6}(?:-\d+)?$/.test(f.slice(prefix.length))
+        )
+          return false;
+        const entry = lstatSync(join(dir, f), { throwIfNoEntry: false });
+        return entry?.isFile() && entry.nlink === 1;
+      })
       .sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
     for (const old of backups.slice(keep)) {
       try {
@@ -424,7 +439,8 @@ export async function withLockRetry<T>(
 function removeQuietly(path: string): void {
   try {
     // A backup of a read-only file is read-only too, and Windows won't delete it as it is.
-    chmodSync(path, 0o666);
+    const info = lstatSync(path);
+    if (process.platform === "win32" && info.isFile() && info.nlink === 1) chmodSync(path, 0o600);
   } catch {
     // Not there: nothing to remove.
   }
@@ -445,20 +461,31 @@ async function writeFile(
   now: Date,
   delays: readonly number[] = RETRY_DELAYS_MS,
 ): Promise<string | null> {
-  const temp = `${change.path}.kepler-tmp-${process.pid}`;
+  const temp = `${change.path}.kepler-tmp-${randomUUID()}`;
   let backup: string | null = null;
   try {
-    mkdirSync(dirname(change.path), { recursive: true });
+    mkdirSync(dirname(change.path), { recursive: true, mode: 0o700 });
+    assertUnchanged(change);
     backup = existsSync(change.path)
       ? await withLockRetry(() => backUp(change.path, now), delays)
       : null;
     await withLockRetry(
-      () => writeFileSync(temp, change.text, { encoding: "utf8", mode: 0o600 }),
+      () =>
+        writeFileSync(temp, change.text, {
+          encoding: "utf8",
+          mode: 0o600,
+          flag: "wx",
+          flush: true,
+        }),
       delays,
     );
-    await withLockRetry(() => renameSync(temp, change.path), delays);
+    await withLockRetry(() => {
+      // The client may have saved settings while we backed up, waited or retried.
+      assertUnchanged(change);
+      renameSync(temp, change.path);
+    }, delays);
   } catch (error) {
-    removeQuietly(temp);
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") removeQuietly(temp);
     if (backup) removeQuietly(backup);
     const code = (error as NodeJS.ErrnoException).code ?? "";
     if (LOCKED.has(code))
@@ -469,7 +496,6 @@ async function writeFile(
       );
     throw error;
   }
-  pruneBackups(change.path);
   return backup;
 }
 
@@ -580,6 +606,7 @@ export async function applyChange(
   if (change.kind === "file") {
     assertUnchanged(change);
     await writeFile(change, now);
+    pruneBackups(change.path);
   } else if (change.kind === "plugin") {
     await writePlugin(change, claude, now, claudeTimeoutMs);
   } else if (change.kind === "mcp") await writeMcp(change, claude, claudeTimeoutMs);
@@ -624,13 +651,15 @@ function undoJson(current: JsonObject, before: JsonObject, after: JsonObject): b
  */
 function restore(change: FileChange, backup: string | null): void {
   const { path } = change;
-  const temp = `${path}.kepler-tmp-${process.pid}`;
+  const temp = `${path}.kepler-tmp-${randomUUID()}`;
   try {
-    const current = existsSync(path) ? readFileSync(path, "utf8") : null;
+    const info = lstatSync(path, { throwIfNoEntry: false });
+    if (info && (!info.isFile() || info.nlink !== 1)) return;
+    const current = info ? readFileSync(path, "utf8") : null;
     if (current === null || current === change.text) {
       if (backup) {
-        copyFileSync(backup, path);
-        unlinkSync(backup);
+        const saved = lstatSync(backup);
+        if (saved.isFile() && saved.nlink === 1) renameSync(backup, path);
       } else if (current !== null) unlinkSync(path);
       return;
     }
@@ -641,7 +670,16 @@ function restore(change: FileChange, backup: string | null): void {
       change.before === null ? {} : JSON.parse(change.before),
       JSON.parse(change.after),
     );
-    writeFileSync(temp, serializeJson(value, format), { encoding: "utf8", mode: 0o600 });
+    writeFileSync(temp, serializeJson(value, format), {
+      encoding: "utf8",
+      mode: 0o600,
+      flag: "wx",
+      flush: true,
+    });
+    if (readFileSync(path, "utf8") !== current) {
+      removeQuietly(temp);
+      return;
+    }
     renameSync(temp, path);
     if (clean && backup) unlinkSync(backup);
   } catch {
@@ -713,6 +751,7 @@ export async function applyChanges(
     for (const { change, backup } of done.reverse()) restore(change, backup);
     throw error;
   }
+  for (const { change } of done) pruneBackups(change.path);
   result.backupFolders = [...new Set(result.backups.map((b) => dirname(b)))];
   return result;
 }

@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { openConnection } from "./db/connection.js";
 import { resolveDataDir } from "./db/paths.js";
@@ -90,7 +91,7 @@ function probeKeyring(): string {
   } catch (error) {
     return `failed to load: ${(error as Error).message}`;
   }
-  const entry = new Entry("Memento (doctor probe)", "probe");
+  const entry = new Entry("Memento (doctor probe)", randomUUID());
   const value = `probe-${process.pid}-${Date.now()}`;
   try {
     entry.setPassword(value);

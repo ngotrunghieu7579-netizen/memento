@@ -6,6 +6,16 @@ Use the existing checkout for development, builds, tests and previews. Preserve 
 
 Keep Electron test windows hidden and unfocused. Use the existing quiet-window Playwright setup with `SHOW_TEST_WINDOWS` unset. Do not show test windows unless the user explicitly asks to watch a run.
 
+## Local cross-platform checks
+
+Test both platforms locally on this Mac before relying on hosted CI. Run the macOS ARM64 checks in the existing checkout. Use the local UTM Windows VM for the Windows x64 checks. Keep the branch local unless the user asks to share it.
+
+- Use `/Applications/UTM.app/Contents/MacOS/utmctl list` to check the VM first. Leave any running or suspended user session alone. From a stopped VM, start a hidden, disposable session with `utmctl start --hide --disposable Windows`. Run guest commands through the UTM guest agent.
+- Copy only the project source and intended changes from this checkout into a fresh guest directory. Exclude Git history, credentials, local profiles, installed dependencies and build output. Verify the transferred archive, install the locked dependencies in the guest and use x64 Node 24 and pnpm 12.
+- Run the ordered checks below on both platforms. Finish backend tests before starting desktop E2E because test setup rebuilds the CLI. Keep `SHOW_TEST_WINDOWS` unset on both systems. The test harness keeps windows transparent, click-through and unfocused. Preserve the normal Windows interface and macOS materials.
+- Use synthetic workspaces and redirected agent profiles. Test Windows installers and upgrades only in a clean disposable session. Collect results before requesting shutdown with `utmctl stop Windows --request`. Verify that the session you started stopped.
+- Report the guest OS and process architectures. Windows ARM64 running x64 binaries under emulation still needs separate native Windows x64 CI coverage. Record any checks that could not run.
+
 For caller and impact questions you may use [Graphify](https://github.com/Graphify-Labs/graphify) if the `graphify` command is installed (`graphify callers NAME`, `graphify tests NAME`). Build its local graph with `graphify extract . --code-only`. Searching and reading files directly is just as good.
 
 ## Desktop interface

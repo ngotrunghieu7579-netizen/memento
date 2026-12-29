@@ -1,86 +1,132 @@
-// The space's frame cost on a large store (area 4, SP-8, 9, 12): 30 projects and 5,000 memories,
-// the whole system in view and turning. Each animation frame's callback is timed from inside the
-// page (the CPU the frame takes: the scene's JavaScript and the draw calls it issues), so the
-// number doesn't depend on the display's refresh rate. Prints the median, the 95th percentile and
-// the worst frame. `KEPLER_PERF_FRAMES` sets how many frames are timed (default 600).
+// Time the workspace and search that desktop users actually see. All data comes through stdio.
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
+import { panelPage } from "../e2e/native-ui";
 import { makeSandbox } from "../e2e/seed";
 import { seedBig } from "./big-seed";
 import { KEPLER_JS, launch, type Running } from "./harness";
 
 let run: Running | undefined;
-
 test.afterEach(async () => {
   await run?.close();
   run?.box.remove();
   run = undefined;
 });
 
-test("frame cost with 30 projects and 5,000 memories", async () => {
+function stats(values: number[]) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const at = (p: number) => Number((sorted[Math.ceil(p * sorted.length) - 1] ?? 0).toFixed(2));
+  return { samples: values.length, median: at(0.5), p95: at(0.95), max: at(1) };
+}
+
+test("draw and search 5,000 memories in 30 projects", async () => {
   const box = makeSandbox();
-  const started = Date.now();
-  await seedBig(KEPLER_JS, box.env);
-  console.log(`seeded in ${Math.round((Date.now() - started) / 1000)} s`);
-  run = await launch({ box });
-  const { page } = run;
-  const space = page.getByRole("navigation", { name: "Space", exact: true });
-  await expect(space).toBeAttached({ timeout: 60_000 });
-  // The opening glide and the first label pass settle.
-  await page.waitForTimeout(4000);
-  const frames = Number(process.env.KEPLER_PERF_FRAMES ?? 600);
-  const measure = () =>
-    page.evaluate(async (count) => {
-      const costs: number[] = [];
-      const intervals: number[] = [];
-      const real = window.requestAnimationFrame.bind(window);
-      let last = 0;
-      window.requestAnimationFrame = (callback) =>
-        real((time) => {
-          const start = performance.now();
-          callback(time);
-          costs.push(performance.now() - start);
-          if (last) intervals.push(time - last);
-          last = time;
-        });
-      await new Promise<void>((resolve) => {
-        const check = () => (costs.length >= count ? resolve() : setTimeout(check, 100));
-        check();
-      });
-      window.requestAnimationFrame = real;
-      const stats = (values: number[]) => {
-        const sorted = [...values].sort((a, b) => a - b);
-        const at = (q: number) =>
-          sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))] ?? 0;
-        return { median: at(0.5), p95: at(0.95), max: sorted.at(-1) ?? 0, n: sorted.length };
+  const seedStart = performance.now();
+  let seedMs: number;
+  let started: number;
+  try {
+    await seedBig(KEPLER_JS, box.env);
+    seedMs = Math.round(performance.now() - seedStart);
+    started = performance.now();
+    run = await launch({ box, size: { width: 820, height: 560 } });
+  } catch (error) {
+    box.remove();
+    throw error;
+  }
+  const r = run;
+  const { page, app } = r;
+  const sidebar = page.getByRole("navigation", { name: "Main" });
+  const items = sidebar.locator('[aria-label^="Show views for "]');
+  await expect(items).toHaveCount(30, { timeout: 60_000 });
+  const projects = page.getByRole("region", { name: "Projects", exact: true });
+  await expect(projects.getByTitle("Project 30", { exact: true }).first()).toBeAttached();
+  const startupToProjectsMs = Math.round(performance.now() - started);
+  const metrics = async () =>
+    app.evaluate(({ app }) => {
+      const all = app.getAppMetrics();
+      return {
+        processes: all.length,
+        workingSetMiB: Math.round(all.reduce((sum, p) => sum + p.memory.workingSetSize, 0) / 1024),
+        cpuPercent: Number(all.reduce((sum, p) => sum + p.cpu.percentCPUUsage, 0).toFixed(2)),
       };
-      return { cost: stats(costs), interval: stats(intervals) };
-    }, frames);
-  const fmt = (s: { median: number; p95: number; max: number; n: number }) =>
-    `median ${s.median.toFixed(2)} ms, p95 ${s.p95.toFixed(2)} ms, max ${s.max.toFixed(2)} ms (${s.n})`;
-  const system = await measure();
-  console.log(`system view, frame callback: ${fmt(system.cost)}`);
-  console.log(`system view, frame interval: ${fmt(system.interval)}`);
-  await run.shot("space-perf-5000");
-  // The largest planet's view: its moons all shown, its list on the right.
-  await page.keyboard.press("BracketRight");
-  await page.waitForTimeout(3000);
-  const planet = await measure();
-  console.log(`planet view, frame callback: ${fmt(planet.cost)}`);
-  console.log(`planet view, frame interval: ${fmt(planet.interval)}`);
-  await run.shot("space-perf-5000-planet");
-  // The same with the pointer resting on the space over the planet's moons: what is under it is
-  // picked again every few frames (SP-20), all 5,000 moons tested each time.
-  const rest = await page.evaluate(() => {
-    const x = Math.round((window.innerWidth - 380) / 2);
-    for (const y of [window.innerHeight / 2, window.innerHeight / 2 + 40, 200]) {
-      if (document.elementFromPoint(x, y)?.tagName === "CANVAS") return { x, y };
+    });
+  const initial = await metrics();
+  const frames = Number(process.env.KEPLER_PERF_FRAMES ?? 600);
+  expect(Number.isInteger(frames) && frames >= 60 && frames <= 5000).toBe(true);
+  const samples = await projects.evaluate(async (el, n) => {
+    let scroll = el.parentElement;
+    while (
+      scroll &&
+      (!/(auto|scroll)/.test(getComputedStyle(scroll).overflowY) ||
+        scroll.scrollHeight <= scroll.clientHeight)
+    )
+      scroll = scroll.parentElement;
+    if (!scroll) throw new Error("No scrollable project list");
+    const range = scroll.scrollHeight - scroll.clientHeight;
+    const intervals: number[] = [];
+    const scrollWork: number[] = [];
+    let last = 0;
+    for (let i = 0; i <= n; i++) {
+      const now = await new Promise<number>((done) => requestAnimationFrame(done));
+      if (i > 0) intervals.push(now - last);
+      last = now;
+      const begin = performance.now();
+      scroll.scrollTop = (range * (1 - Math.cos((4 * Math.PI * i) / n))) / 2;
+      scroll.getBoundingClientRect();
+      scrollWork.push(performance.now() - begin);
     }
-    return null;
-  });
-  if (rest) {
-    await page.mouse.move(rest.x, rest.y);
-    const resting = await measure();
-    console.log(`planet view, pointer resting, frame callback: ${fmt(resting.cost)}`);
-  } else console.log("planet view, pointer resting: no empty canvas found");
-  expect(system.cost.n).toBeGreaterThan(0);
+    return { intervals, scrollWork, range };
+  }, frames);
+  const afterScroll = await metrics();
+  await r.shot("large-library");
+  const search = await panelPage(app, page, "memento-search");
+  const boxSearch = search.getByRole("combobox", { name: "Search everything" });
+  const latencies: number[] = [];
+  const batches = [];
+  for (let i = 0; i < 30; i++) {
+    const title = `Seeded memory ${1001 + i * 113}`;
+    await page.keyboard.press("Control+K");
+    await expect(boxSearch).toBeFocused();
+    const begin = performance.now();
+    await boxSearch.fill(title);
+    await expect(search.getByRole("option").filter({ hasText: title }).first()).toBeVisible();
+    latencies.push(performance.now() - begin);
+    await boxSearch.press("Escape");
+    await expect(search.getByRole("dialog", { name: "Search everything" })).toHaveCount(0);
+    if (i % 10 === 9)
+      batches.push({
+        ...(await metrics()),
+        nodes: await page.evaluate(() => document.querySelectorAll("*").length),
+        windows: app.windows().length,
+      });
+  }
+  const report = {
+    platform: process.platform,
+    arch: process.arch,
+    seedMs,
+    startupToProjectsMs,
+    initial,
+    afterScroll,
+    scrollFrameMs: stats(samples.intervals),
+    scrollCallbackMs: stats(samples.scrollWork),
+    searchToVisibleMs: stats(latencies),
+    afterTenSearches: batches,
+  };
+  const dir = resolve("benchmark-results");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "desktop.json"), `${JSON.stringify(report, null, 2)}\n`);
+  console.log(JSON.stringify(report));
+  expect(report.scrollFrameMs.samples).toBe(frames);
+  expect(samples.range).toBeGreaterThan(0);
+  expect(report.scrollFrameMs.p95).toBeLessThan(250);
+  expect(report.searchToVisibleMs.p95).toBeLessThan(3000);
+  expect(report.startupToProjectsMs).toBeLessThan(60000);
+  expect(batches.map((row) => row.windows)).toEqual([
+    batches[0]?.windows,
+    batches[0]?.windows,
+    batches[0]?.windows,
+  ]);
+  expect(batches.at(-1)?.nodes ?? Infinity).toBeLessThanOrEqual((batches[0]?.nodes ?? 0) + 10);
+  expect(r.errors).toEqual([]);
 });

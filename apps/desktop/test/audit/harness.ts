@@ -5,14 +5,16 @@
 // Run `pnpm build` first. The audit specs are kept out of `test:e2e`:
 //   pnpm --filter @kepler/desktop exec playwright test -c playwright.audit.config.ts <spec>
 // KEPLER_AUDIT_SHOTS=<dir> is where screenshots go (default: test-results/audit-shots).
-// KEPLER_AUDIT_EXE=<Kepler.exe> runs a packaged build (release\win-unpacked\Kepler.exe, or the
-// installed one) instead of the build in `out/`.
+// KEPLER_AUDIT_EXE points to the unpacked Memento test build. The hidden
+// harness launches its own disposable copy, leaving the original untouched.
 import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { _electron, type ElectronApplication, type Page } from "@playwright/test";
 import { makeSandbox, type Sandbox } from "../e2e/seed";
+import { verifiedQuietPackage } from "../quiet-package";
+import { closeAuditApp } from "./shutdown";
 
 export const APP_DIR = resolve(__dirname, "..", "..");
 export const KEPLER_JS = join(APP_DIR, "..", "..", "packages", "backend", "dist", "kepler.js");
@@ -88,7 +90,7 @@ const AGENT_FOLDERS = {
 function assertSandboxed(env: Record<string, string>): void {
   const real = join(homedir(), "Kepler").toLowerCase();
   const data = (env.KEPLER_DATA_DIR ?? "").toLowerCase();
-  if (!data || data === real || data.startsWith(`${real}\\`))
+  if (!data || data === real || data.startsWith(`${real}\\`) || data.startsWith(`${real}/`))
     throw new Error(`The audit refuses this data folder: ${env.KEPLER_DATA_DIR}`);
   for (const key of [
     "KEPLER_CLAUDE_HOME",
@@ -178,7 +180,8 @@ export async function launch(options: LaunchOptions = {}): Promise<Running> {
     flags.push("--disable-3d-apis", "--disable-gpu", "--disable-software-rasterizer");
   const exe = process.env.KEPLER_AUDIT_EXE;
   const app = await _electron.launch({
-    executablePath: exe || ELECTRON,
+    executablePath:
+      exe && !process.env.SHOW_TEST_WINDOWS ? verifiedQuietPackage(exe) : exe || ELECTRON,
     args: exe ? flags : [...flags, APP_DIR],
     env,
   });
@@ -198,13 +201,25 @@ export async function launch(options: LaunchOptions = {}): Promise<Running> {
   });
 
   const page = await app.firstWindow();
+  if (exe && !process.env.SHOW_TEST_WINDOWS) {
+    const quiet = await app.evaluate(
+      ({ app, BrowserWindow }) =>
+        app.isPackaged &&
+        BrowserWindow.getAllWindows().every((win) => win.getOpacity() === 0 && !win.isFocused()),
+    );
+    if (!quiet) {
+      await closeAuditApp(app);
+      throw new Error("Packaged audit requires invisible, unfocused windows.");
+    }
+  }
   // On top, as the dev checks keep it while capturing: a window behind others, or one a click
   // elsewhere sends back, gives stale or no screenshots.
-  await app.evaluate(({ BrowserWindow }) => {
-    const win = BrowserWindow.fromId(1);
-    win?.setAlwaysOnTop(true);
-    win?.moveTop();
-  });
+  if (process.env.SHOW_TEST_WINDOWS)
+    await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.fromId(1);
+      win?.setAlwaysOnTop(true);
+      win?.moveTop();
+    });
   page.on("console", (message) => {
     if (message.type() !== "error") return;
     const text = message.text();
@@ -256,9 +271,7 @@ export async function launch(options: LaunchOptions = {}): Promise<Running> {
       await page.screenshot({ path: file });
       return file;
     },
-    close: async () => {
-      await app.close().catch(() => {});
-    },
+    close: () => closeAuditApp(app),
   };
 }
 

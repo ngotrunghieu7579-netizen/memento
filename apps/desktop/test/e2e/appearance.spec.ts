@@ -97,6 +97,12 @@ test("Appearance follows the system and remembers menu zoom", async () => {
   await resize(1260, 820);
   await page.keyboard.press("Control+-");
   await expect.poll(zoom).toBeCloseTo(0.9);
+  await page.keyboard.press("Control+-");
+  await expect.poll(zoom).toBeCloseTo(0.8);
+  await expect(settings.getByRole("button", { name: "Zoom out" })).toBeDisabled();
+  await expect(settings.getByRole("button", { name: "Appearance", exact: true })).toBeInViewport();
+  await page.keyboard.press("Control+=");
+  await expect.poll(zoom).toBeCloseTo(0.9);
   await app.close();
   app = await _electron.launch({ executablePath: ELECTRON, args: [APP_DIR], env: box.env });
   page = await app.firstWindow();

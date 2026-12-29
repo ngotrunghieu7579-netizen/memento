@@ -129,7 +129,7 @@ export async function openMemory(app: ElectronApplication, page: Page, title: st
   const hit = palette.getByRole("option", { name: new RegExp(title) });
   await expect(hit).toBeVisible();
   await hit.click();
-  const panel = page.locator("aside");
+  const panel = page.locator("[data-reading-panel]");
   await expect(panel.getByRole("heading", { name: title })).toBeVisible();
   return panel;
 }

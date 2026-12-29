@@ -7,6 +7,12 @@ const shared = { setupFiles: ["./test/setup.ts"] };
 
 export default defineConfig({
   test: {
+    coverage: {
+      enabled: process.env.COVERAGE === "true",
+      provider: "v8",
+      include: ["src/**/*.{ts,tsx}"],
+      reporter: ["text-summary", "json-summary", "lcovonly"],
+    },
     // Gentle on the PC: unlimited workers froze it.
     maxWorkers: 4,
     projects: [

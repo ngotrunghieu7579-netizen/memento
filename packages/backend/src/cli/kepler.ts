@@ -112,7 +112,9 @@ async function main(): Promise<number> {
     }
     case "doctor": {
       const { runDoctor, formatDoctor } = await import("../doctor.js");
-      process.stdout.write(`${formatDoctor(await runDoctor())}\n`);
+      process.stdout.write(
+        `${formatDoctor(await runDoctor({ keyring: process.env.KEPLER_NO_KEYRING !== "1" }))}\n`,
+      );
       return 0;
     }
   }

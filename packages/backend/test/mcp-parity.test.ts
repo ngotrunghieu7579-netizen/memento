@@ -31,7 +31,7 @@ describe("MCP tools", () => {
     const used = new Set(ALL_TOOLS.map((t) => t.op));
     const unused: string[] = [];
     for (const file of readdirSync(opsDir).filter((f) => f.endsWith(".ts"))) {
-      const mod = (await import(`../src/ops/${file}`)) as Record<string, unknown>;
+      const mod = (await import(`../src/ops/${file.slice(0, -3)}.ts`)) as Record<string, unknown>;
       for (const [name, value] of Object.entries(mod)) {
         if (typeof value === "function" && !NOT_TOOLS.has(name) && !used.has(value as never)) {
           unused.push(`${file}:${name}`);

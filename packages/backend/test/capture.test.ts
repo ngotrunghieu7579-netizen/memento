@@ -126,6 +126,27 @@ describe("captureSession", () => {
     s.close();
   });
 
+  it("refreshes a corrected transcript when the replacement has the same byte count", () => {
+    const store = freshStore();
+    const projectsDir = freshProjectsDir();
+    const source = place(projectsDir, SHORT_ID);
+    const captured = join(store.dataDir, "transcripts", `${SHORT_ID}.jsonl`);
+    captureSession(store, { sessionId: SHORT_ID }, { projectsDir });
+    const before = readFileSync(captured, "utf8");
+    const after = before.replace("demo-project", "demo-changed");
+    expect(after).not.toBe(before);
+    expect(Buffer.byteLength(after)).toBe(Buffer.byteLength(before));
+    writeFileSync(source, after);
+    const later = new Date(Date.now() + 2000);
+    utimesSync(source, later, later);
+    store.db
+      .prepare("update session set updated_at=? where id=?")
+      .run(new Date(later.getTime() + 60000).toISOString(), SHORT_ID);
+    expect(sweep(store, { projectsDir }).queued).toBe(1);
+    captureSession(store, { sessionId: SHORT_ID }, { projectsDir });
+    expect(readFileSync(captured, "utf8")).toBe(after);
+  });
+
   it("uses source_path when the row has it, and is idempotent", () => {
     const s = freshStore();
     const projectsDir = freshProjectsDir();

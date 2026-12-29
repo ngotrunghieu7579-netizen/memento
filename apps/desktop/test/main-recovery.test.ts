@@ -117,6 +117,7 @@ describe("Copy diagnostics (G-13)", () => {
       logLines: [
         "2026-12-08T00:00:00Z [host] error could not read C:\\Users\\me\\Kepler\\projects\\secret-plan\\Launch notes.md",
       ],
+      platform: "win32",
       osRelease: "10.0.26200",
     });
     expect(text).toContain("Memento version: 0.0.0");

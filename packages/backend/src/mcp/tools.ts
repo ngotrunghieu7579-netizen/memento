@@ -12,6 +12,8 @@ import { z } from "zod";
 import { NewerSchemaError, type Store } from "../db/open.js";
 import { editDistance } from "../db/project-rows.js";
 import { KeplerError } from "../errors.js";
+import { redactSecrets } from "../logs.js";
+import { plainError } from "../plain-errors.js";
 import { type CallScope, callScope, runInCallScope } from "../provenance/scope.js";
 import type { Caller } from "../types.js";
 import { describeFields } from "./tools/handoffs.js";
@@ -25,7 +27,7 @@ export interface ToolDef {
   description: string;
   input: z.ZodObject;
   op: OpFn;
-  /** True when the tool changes the store, so the background worker should be kicked. */
+  /** Whether to wake the worker after a successful call. Handoff writes need no worker. */
   writes: boolean;
   /**
    * A sentence Claude should read with a successful result, such as "that project is archived".
@@ -84,11 +86,18 @@ const TYPE_WORDS: Record<string, string> = {
   record: "an object",
 };
 
+function quotedName(value: string) {
+  return JSON.stringify(value.length > 128 ? "[name too long]" : redactSecrets(value));
+}
+
 function inputWord(input: unknown): string {
   if (input === null) return "null";
   if (Array.isArray(input)) return "a list";
   if (typeof input === "number" && !Number.isInteger(input)) return String(input);
-  if (typeof input === "string") return `"${input.length > 40 ? `${input.slice(0, 39)}…` : input}"`;
+  if (typeof input === "string") {
+    const safe = redactSecrets(input);
+    return JSON.stringify(safe.length > 40 ? `${safe.slice(0, 39)}…` : safe);
+  }
   return TYPE_WORDS[typeof input] ?? typeof input;
 }
 
@@ -125,7 +134,7 @@ export function issueSentence(issue: z.core.$ZodIssue): string {
         input === undefined ? "" : `, not ${inputWord(input)}`
       }.`;
     case "unrecognized_keys":
-      return `${name} has an unknown field ${issue.keys.map((k) => `"${k}"`).join(", ")}: leave it out.`;
+      return `${name} has an unknown field ${issue.keys.slice(0, 8).map(quotedName).join(", ")}: leave it out.`;
     default: {
       const msg = issue.message.replace(/\.$/, "");
       return p ? `${p} is not valid: ${msg}.` : `${msg}.`;
@@ -134,38 +143,50 @@ export function issueSentence(issue: z.core.$ZodIssue): string {
 }
 
 function errorText(error: unknown): string {
+  return redactSecrets(explain(error));
+}
+function explain(error: unknown): string {
   if (error instanceof KeplerError) return error.message + recoveryHint(error);
   if (error instanceof NewerSchemaError) return error.message;
   if (error instanceof z.ZodError) {
     const [first] = error.issues;
     return first ? issueSentence(first) : "The input is not valid.";
   }
-  return error instanceof Error ? error.message : String(error);
+  const safe = plainError(error);
+  if (safe.code === "failed" || safe.code === "denied")
+    return "Memento could not complete this operation. Check local storage and permissions.";
+  return safe.message;
 }
 
 /** The known name within two edits of an unknown one, if exactly one is closest. */
 function closest(unknown: string, known: string[]): string | undefined {
+  if (unknown.length > 128) return undefined;
   const scored = known
     .map((k) => ({ k, d: editDistance(unknown.toLowerCase(), k.toLowerCase()) }))
     .filter((s) => s.d <= 2)
     .sort((a, b) => a.d - b.d);
-  return scored[0]?.k;
+  return scored[0]?.d === scored[1]?.d ? undefined : scored[0]?.k;
 }
 
 /** Refuses parameters the tool doesn't take, by name, so a misspelt one is never dropped (B-8). */
 function unknownParams(args: Record<string, unknown>, def: ToolDef): string | null {
   const known = Object.keys(def.input.shape);
-  const unknown = Object.keys(args).filter((k) => !known.includes(k));
+  const unknown: string[] = [];
+  for (const key of Object.keys(args)) {
+    if (!known.includes(key)) unknown.push(key);
+    if (unknown.length > 8)
+      return `Unknown parameters for ${def.name}. Check its schema with tools/list.`;
+  }
   if (unknown.length === 0) return null;
   const takes = known.length ? `${def.name} takes ${known.join(", ")}` : `${def.name} takes none`;
   if (unknown.length === 1) {
     const [only] = unknown as [string];
     const guess = closest(only, known);
     return guess
-      ? `Unknown parameter "${only}": did you mean "${guess}"?`
-      : `Unknown parameter "${only}": ${takes}.`;
+      ? `Unknown parameter ${quotedName(only)}: did you mean "${guess}"?`
+      : `Unknown parameter ${quotedName(only)}: ${takes}.`;
   }
-  return `Unknown parameters ${unknown.map((k) => `"${k}"`).join(", ")}: ${takes}.`;
+  return `Unknown parameters ${unknown.map(quotedName).join(", ")}: ${takes}.`;
 }
 
 /** A tool as tools/list publishes it: the zod schema in JSON Schema, as McpServer did, but closed. */
@@ -243,7 +264,7 @@ export function registerTools(
       return refusal("A tool call needs params with the tool's name and its arguments.");
     }
     const def = byName.get(p.name);
-    if (!def) return refusal(`There is no tool named "${p.name}".`);
+    if (!def) return refusal(`There is no tool named ${quotedName(p.name)}.`);
     const args = p.arguments === undefined ? {} : p.arguments;
     if (typeof args !== "object" || args === null || Array.isArray(args)) {
       return refusal(

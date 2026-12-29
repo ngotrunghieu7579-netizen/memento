@@ -1,23 +1,35 @@
 // What Claude's configs run. Inside the installed app, process.execPath is Kepler.exe, Electron's own
 // executable: it acts as Node only with ELECTRON_RUN_AS_NODE=1, which the configs set (connect/).
 // In development the configs get a real Node, because a checkout has no Kepler.exe.
-import { existsSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import type { ConnectTarget } from "./host.js";
 
 type Env = Record<string, string | undefined>;
 
-/** KEPLER_NODE_EXE, else the first `node` on PATH. Null when there is none. */
-export function findNodeExe(env: Env = process.env): string | null {
+function executable(path: string): boolean {
+  if (!isAbsolute(path)) return false;
+  try {
+    accessSync(path, constants.X_OK);
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Ignore empty and relative PATH entries. An explicit but unusable override never falls back. */
+export function findNodeExe(
+  env: Env = process.env,
+  fallbackDirs: readonly string[] = [],
+): string | null {
   const forced = env.KEPLER_NODE_EXE?.trim();
-  if (forced) return existsSync(forced) ? forced : null;
-  for (const entry of (env.PATH ?? env.Path ?? "").split(delimiter)) {
+  if (forced) return executable(forced) ? forced : null;
+  const dirs = (env.PATH ?? env.Path ?? "").split(delimiter);
+  for (const entry of [...dirs, ...fallbackDirs]) {
     const dir = entry.trim().replace(/^"(.*)"$/, "$1");
-    if (!dir) continue;
-    for (const name of ["node.exe", "node"]) {
-      const file = join(dir, name);
-      if (existsSync(file)) return file;
-    }
+    if (!isAbsolute(dir)) continue;
+    const file = join(dir, process.platform === "win32" ? "node.exe" : "node");
+    if (executable(file)) return file;
   }
   return null;
 }

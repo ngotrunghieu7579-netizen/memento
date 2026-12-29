@@ -1,4 +1,11 @@
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  linkSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { openConnection } from "../src/db/connection.js";
@@ -88,6 +95,7 @@ describe("backupNow", () => {
     const a = await backupNow(store, { now });
     const b = await backupNow(store, { now });
     expect(a.path).not.toBe(b.path);
+    expect(listBackups(store.dataDir).map((b) => b.path)).toEqual([b.path, a.path]);
     expect(listBackups(store.dataDir)).toHaveLength(2);
     for (let i = 0; i < 8; i++)
       await backupNow(store, { now: new Date(Date.UTC(2026, 11, 2 + i)) });
@@ -283,6 +291,39 @@ describe("exportEverything", () => {
     expect(archived.archived).toBe(1); // everything is in the JSON, archived ones too
     expect(archived.versions.length).toBeGreaterThan(0);
     expect(json.projects).toHaveLength(1);
+  });
+
+  it("protects the export destination and refuses redirected output files before writing", async () => {
+    const store = freshStore();
+    await mem(store, "Private", "Keep this local");
+    const dir = freshDataDir();
+    const outside = freshDataDir();
+    const untouched = join(outside, "existing.json");
+    writeFileSync(untouched, "unchanged");
+    linkSync(untouched, join(dir, "kepler-export.json"));
+    expect(() => exportEverything(store, { dir })).toThrow();
+    expect(readFileSync(untouched, "utf8")).toBe("unchanged");
+    expect(readdirSync(dir)).toEqual(["kepler-export.json"]);
+    const redirected = join(freshDataDir(), "redirect");
+    symlinkSync(outside, redirected, "junction");
+    expect(() => exportEverything(store, { dir: join(redirected, "nested") })).toThrow();
+    expect(readdirSync(outside)).toEqual(["existing.json"]);
+  });
+
+  it("safely refreshes ordinary exports without changing names or leaving temporary files", async () => {
+    const store = freshStore();
+    const dir = freshDataDir();
+    await mem(store, "General", "First version");
+    expect(exportEverything(store, { dir })).toEqual({ files: 2 });
+    const names = readdirSync(dir);
+    expect(exportEverything(store, { dir })).toEqual({ files: 2 });
+    expect(readdirSync(dir)).toEqual(names);
+    const note = names.find((n) => n.endsWith(".md"));
+    if (!note) throw Error("No Markdown file in the export");
+    const outside = join(freshDataDir(), "backup");
+    linkSync(join(dir, note), outside);
+    expect(() => exportEverything(store, { dir })).toThrow();
+    expect(readFileSync(outside, "utf8")).toContain("First version");
   });
 
   it("refuses a relative folder", () => {

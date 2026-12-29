@@ -1,0 +1,63 @@
+name: Check Memento
+description: Test the actual native modules, CLI, renderer and hidden Electron windows
+inputs:
+  suite:
+    description: essential or full
+    default: essential
+  coverage:
+    description: Include V8 coverage in the unit and integration test run
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Lint
+      shell: bash
+      run: pnpm lint
+    - name: Typecheck
+      shell: bash
+      run: pnpm typecheck
+    - name: Unit, integration, recovery and security tests
+      shell: bash
+      env:
+        COVERAGE: ${{ inputs.coverage }}
+      run: pnpm test
+    - name: Production build
+      shell: bash
+      run: pnpm build
+    - name: Desktop tests
+      shell: bash
+      env:
+        SUITE: ${{ inputs.suite }}
+      run: |
+        unset SHOW_TEST_WINDOWS
+        case "$SUITE" in
+          essential) pnpm test:essential ;;
+          full) pnpm --filter @kepler/desktop test:e2e ;;
+          *) exit 1 ;;
+        esac
+    - name: Report backend and desktop coverage
+      if: inputs.coverage == 'true'
+      shell: bash
+      run: node scripts/ci/coverage.mjs
+    - name: Save coverage reports
+      if: always() && inputs.coverage == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: coverage-${{ runner.os }}-${{ runner.arch }}
+        path: |
+          packages/backend/coverage/coverage-summary.json
+          packages/backend/coverage/lcov.info
+          apps/desktop/coverage/coverage-summary.json
+          apps/desktop/coverage/lcov.info
+        retention-days: 7
+        if-no-files-found: error
+    - name: Save failed desktop test diagnostics
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: desktop-failure-${{ runner.os }}-${{ runner.arch }}
+        path: |
+          apps/desktop/test-results/**/error-context.md
+          apps/desktop/test-results/**/*.png
+        retention-days: 5
+        if-no-files-found: ignore

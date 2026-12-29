@@ -5,6 +5,7 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { type JSONRPCMessage, JSONRPCMessageSchema } from "@modelcontextprotocol/sdk/types.js";
 import { openStore } from "../db/open.js";
 import { kickWorkerIfRunnable } from "../jobs/kick.js";
+import { redactSecrets } from "../logs.js";
 import { createMcpServer } from "./server.js";
 
 /** The longest message read, in bytes. A longer line is skipped and answered with an error. */
@@ -83,41 +84,77 @@ export class LineTransport implements Transport {
     if (this.skipping) {
       const { head, tail } = this.skipping;
       this.skipping = null;
-      this.onerror?.(new Error(TOO_LONG));
-      void this.send({
-        jsonrpc: "2.0",
-        id: idOf(head.toString("utf8"), tail.toString("utf8")),
-        error: { code: -32600, message: TOO_LONG },
-      } as unknown as JSONRPCMessage);
+      this.invalid(idOf(head.toString("utf8"), tail.toString("utf8")), -32600, TOO_LONG);
       return;
     }
     const line = Buffer.concat(this.parts).toString("utf8").replace(/\r$/, "");
     this.parts = [];
     this.size = 0;
     if (line.trim() === "") return;
-    let message: JSONRPCMessage;
+    let raw: unknown;
     try {
-      message = JSONRPCMessageSchema.parse(JSON.parse(line));
-    } catch (error) {
-      this.onerror?.(error instanceof Error ? error : new Error(String(error)));
+      raw = JSON.parse(line);
+    } catch {
+      // JSON.parse errors can quote the request, including private content.
+      this.invalid(null, -32700, "Parse error");
       return;
     }
-    this.onmessage?.(message);
+    const message = JSONRPCMessageSchema.safeParse(raw);
+    if (!message.success) {
+      const id = raw && typeof raw === "object" && "id" in raw ? raw.id : null;
+      this.invalid(
+        typeof id === "string" || typeof id === "number" ? id : null,
+        -32600,
+        "Invalid request",
+      );
+      return;
+    }
+    this.onmessage?.(message.data);
   }
 
+  private invalid(id: string | number | null, code: number, message: string) {
+    this.onerror?.(new Error(message));
+    void this.send({ jsonrpc: "2.0", id, error: { code, message } } as JSONRPCMessage).catch(
+      () => {},
+    ); // The stream's error event closes the transport.
+  }
+
+  private waiting = false;
+  private readonly resumeInput = () => {
+    this.waiting = false;
+    this.input.resume();
+  };
+  private readonly outputError = (error: Error) => {
+    this.onerror?.(error);
+    void this.close();
+  };
+
   async start(): Promise<void> {
+    this.output.on("error", this.outputError);
     this.input.on("data", this.ondata);
     this.input.on("error", this.onstreamerror);
   }
 
   send(message: JSONRPCMessage): Promise<void> {
-    return new Promise((resolve) => {
-      if (this.output.write(`${JSON.stringify(message)}\n`)) resolve();
-      else this.output.once("drain", resolve);
+    return new Promise((resolve, reject) => {
+      const writable = this.output.write(`${JSON.stringify(message)}\n`, (error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+      // Multiple SDK handlers may reply at once. Stop accepting requests while
+      // the pipe is full and share one drain listener across pending replies.
+      if (!writable && !this.waiting) {
+        this.waiting = true;
+        this.input.pause();
+        this.output.once("drain", this.resumeInput);
+      }
     });
   }
 
   async close(): Promise<void> {
+    this.output.off("error", this.outputError);
+    this.output.off("drain", this.resumeInput);
+    this.waiting = false;
     this.input.off("data", this.ondata);
     this.input.off("error", this.onstreamerror);
     if (this.input.listenerCount("data") === 0) this.input.pause();
@@ -131,7 +168,7 @@ export class LineTransport implements Transport {
 /** One line on stderr: stdout carries only the protocol. */
 function logError(what: string, error: unknown): void {
   const text = error instanceof Error ? error.message : String(error);
-  process.stderr.write(`kepler mcp: ${what}: ${text}\n`);
+  process.stderr.write(`kepler mcp: ${what}: ${redactSecrets(text)}\n`);
 }
 
 export async function serveStdio(): Promise<void> {
@@ -156,7 +193,9 @@ export async function serveStdio(): Promise<void> {
     logError("fatal error", error);
     close(1);
   });
-  server.server.onerror = (error) => logError("message not read", error);
+  // SDK validation messages may include fragments of tool arguments.
+  server.server.onerror = (error) =>
+    logError("message not read", error.message === TOO_LONG ? TOO_LONG : "Invalid MCP message.");
   server.server.onclose = () => {
     if (ending) return;
     process.stderr.write("kepler mcp: the connection closed unexpectedly.\n");

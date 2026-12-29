@@ -81,6 +81,7 @@ describe("the usage count", () => {
     expect(url).toBe("https://kepler-website.vercel.app/api/ping");
     expect(url).toBe(PING_URL);
     expect(init.method).toBe("POST");
+    expect(init.redirect).toBe("error");
     expect(init.headers).toEqual({ "Content-Type": "application/json" });
     expect(JSON.parse(init.body as string)).toEqual({ version: "0.1.0-beta.3", os: "windows" });
     expect(init.signal).toBeInstanceOf(AbortSignal);

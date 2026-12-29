@@ -1,6 +1,8 @@
 // B-1: one oversized JSON-RPC line must not end `kepler mcp`. A real child over stdio, raw lines.
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { PassThrough, Writable } from "node:stream";
 import { describe, expect, it } from "vitest";
+import { LineTransport } from "../src/mcp/stdio.js";
 import { KEPLER_JS } from "./cli.js";
 import { freshDataDir } from "./helpers.js";
 
@@ -45,10 +47,18 @@ async function writeAll(child: ChildProcessWithoutNullStreams, data: Buffer): Pr
     if (child.exitCode !== null) return;
     if (!child.stdin.write(data.subarray(i, i + 65_536))) {
       // A child that exited never drains: stop writing then.
-      const gone = await Promise.race([
-        new Promise((r) => child.stdin.once("drain", () => r(false))),
-        new Promise((r) => child.once("exit", () => r(true))),
-      ]);
+      const gone = await new Promise<boolean>((resolve) => {
+        function drain() {
+          child.off("exit", exit);
+          resolve(false);
+        }
+        function exit() {
+          child.stdin.off("drain", drain);
+          resolve(true);
+        }
+        child.stdin.once("drain", drain);
+        child.once("exit", exit);
+      });
       if (gone || child.exitCode !== null) return;
     }
   }
@@ -139,7 +149,9 @@ describe("kepler mcp: an oversized line (B-1)", () => {
       method: "tools/call",
       params: { name: "memory_stats", arguments: {} },
     });
+    const listeners = child.listenerCount("exit");
     await writeAll(child, Buffer.concat([huge, next]));
+    expect(child.listenerCount("exit")).toBe(listeners);
 
     const refused = await waitFor(replies, 6);
     expect(refused.error?.message).toMatch(/larger than 8 MB/);
@@ -152,4 +164,62 @@ describe("kepler mcp: an oversized line (B-1)", () => {
     expect(await exited).toBe(0); // a normal end of stdin is still a clean exit
     expect(stderr()).toMatch(/larger than 8 MB/);
   }, 60_000);
+});
+it("answers malformed input without logging private payloads, then processes the next request", async () => {
+  const { child, replies, stderr, exited } = start();
+  try {
+    await writeAll(
+      child,
+      Buffer.concat([
+        Buffer.from("private-example-bearer-19 is not JSON\n"),
+        line({ jsonrpc: "2.0", id: 12, method: 42, params: { text: "private-example-bearer-19" } }),
+        line({ jsonrpc: "2.0", id: 13, method: "ping" }),
+      ]),
+    );
+    await waitFor(replies, 13);
+    expect(replies).toContainEqual({
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32700, message: "Parse error" },
+    });
+    expect(replies).toContainEqual({
+      jsonrpc: "2.0",
+      id: 12,
+      error: { code: -32600, message: "Invalid request" },
+    });
+    expect(replies.find((r) => r.id === 13)?.result).toEqual({});
+    expect(stderr() + JSON.stringify(replies)).not.toContain("private-example");
+  } finally {
+    child.stdin.end();
+    expect(await exited).toBe(0);
+  }
+});
+
+it("backpressures a slow output once and releases the listeners when it catches up", async () => {
+  const input = new PassThrough();
+  const sent: number[] = [];
+  const output = new Writable({
+    highWaterMark: 1,
+    write(chunk, _encoding, done) {
+      sent.push(JSON.parse(chunk.toString()).id);
+      setImmediate(done);
+    },
+  });
+  const transport = new LineTransport(input, output);
+  await transport.start();
+  try {
+    const ids = Array.from({ length: 10 }, (_, i) => i);
+    const replies = ids.map((id) => transport.send({ jsonrpc: "2.0", id, result: {} }));
+    expect(input.isPaused()).toBe(true);
+    expect(output.listenerCount("drain")).toBeLessThanOrEqual(1);
+    await Promise.all(replies);
+    expect(sent).toEqual(ids);
+    expect(input.isPaused()).toBe(false);
+  } finally {
+    await transport.close();
+    expect(output.listenerCount("drain")).toBe(0);
+    expect(input.listenerCount("data")).toBe(0);
+    output.destroy();
+    input.destroy();
+  }
 });

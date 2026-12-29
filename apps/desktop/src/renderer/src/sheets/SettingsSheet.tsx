@@ -131,13 +131,19 @@ export function SettingsSheet() {
         ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [width]);
   function goTo(id: string) {
+    const page = documentOf(index.current);
+    const origin = page.activeElement;
     search("");
     setCurrent(id);
-    (documentOf(index.current).defaultView ?? window).requestAnimationFrame(() => {
+    (page.defaultView ?? window).requestAnimationFrame(() => {
+      // Section changes can remove the old control. If the user has already
+      // focused another one, leave the keyboard there.
+      if (!index.current || (page.activeElement !== origin && page.activeElement !== page.body))
+        return;
       index.current
-        ?.querySelector('[aria-current="page"]')
+        .querySelector('[aria-current="page"]')
         ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-      focusHeading(id, documentOf(index.current));
+      focusHeading(id, page);
     });
   }
   // Keep explicit links from the palette, including repeated visits to the same page.

@@ -263,6 +263,7 @@ const electron = vi.hoisted(() => ({
   isPackaged: false,
   version: "0.1.0-beta.1",
   handlers: {} as Record<string, (...args: unknown[]) => unknown>,
+  sender: { isDestroyed: () => false, mainFrame: { url: "file:///memento/index.html" } },
   sent: [] as unknown[],
   opened: [] as string[],
 }));
@@ -296,7 +297,8 @@ vi.mock("electron", () => ({
   },
   ipcMain: {
     handle: (channel: string, fn: (...args: unknown[]) => unknown) => {
-      electron.handlers[channel] = fn;
+      electron.handlers[channel] = (...args) =>
+        fn({ sender: electron.sender, senderFrame: electron.sender.mainFrame }, ...args);
     },
   },
   shell: {
@@ -366,6 +368,8 @@ describe("main's updater", () => {
 
   /** Windows unless said: the install flow, whatever OS runs the test. */
   async function start(dataDir: string, platform: NodeJS.Platform = "win32") {
+    const { registerPage } = await import("../src/main/ipc");
+    registerPage(electron.sender as unknown as Electron.WebContents, electron.sender.mainFrame.url);
     const { startUpdates } = await import("../src/main/updates");
     startUpdates(dataDir, host, platform);
   }
