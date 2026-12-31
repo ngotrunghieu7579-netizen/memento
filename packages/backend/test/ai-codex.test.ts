@@ -46,6 +46,10 @@ async function runCase(mode: string, env: NodeJS.ProcessEnv = {}) {
   })({
     ...query,
     dataDir,
+    beforeSend: () =>
+      mode === "revoked" && readFileSync(trace, "utf8").includes('"login"')
+        ? { kind: "not_ready" as const, why: "upkeep_off" as const, retryAt: new Date() }
+        : undefined,
     ...(mode === "timeout" ? { timeoutMs: 2500 } : {}),
   });
   const calls = existsSync(trace)
@@ -146,4 +150,11 @@ it("leaves a linked run folder untouched", async () => {
     ).kind,
   ).toBe("failed");
   expect(readdirSync(outside)).toEqual([]);
+});
+
+it("withholds the prompt when consent is revoked during authentication", async () => {
+  const { calls, sends, result } = await runCase("revoked");
+  expect(calls).toHaveLength(2);
+  expect(sends).toBe(0);
+  expect(result).toMatchObject({ kind: "not_ready", why: "upkeep_off" });
 });

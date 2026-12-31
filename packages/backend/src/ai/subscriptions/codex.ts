@@ -135,6 +135,9 @@ export function codexProvider({
 
       const schema = join(runDir, "schema.json");
       writeFileSync(schema, JSON.stringify(input.schema), { flag: "wx", mode: 0o600 });
+      if (!input.beforeSend) return failed();
+      const blocked = input.beforeSend();
+      if (blocked) return blocked;
       const run = await runCli({
         ...job,
         args: [

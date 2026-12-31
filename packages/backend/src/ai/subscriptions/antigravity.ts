@@ -178,6 +178,9 @@ export function antigravityProvider(options: AntigravityOptions = {}): AskProvid
 
       const path = join(cwd, "schema.json");
       writeFileSync(path, JSON.stringify(input.schema), { flag: "wx", mode: 0o600 });
+      if (!input.beforeSend) return failed();
+      const blocked = input.beforeSend();
+      if (blocked) return blocked;
       const result = await (options.run ?? runCli)({
         ...run,
         args: [

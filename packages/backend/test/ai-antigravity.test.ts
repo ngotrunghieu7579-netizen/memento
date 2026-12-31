@@ -59,6 +59,10 @@ async function runCase(mode: string, extraEnv: NodeJS.ProcessEnv = {}) {
   const result = await provider({
     ...input,
     dataDir,
+    beforeSend: () =>
+      mode === "revoked" && readFileSync(log, "utf8").includes('"probe"')
+        ? { kind: "not_ready" as const, why: "upkeep_off" as const, retryAt: new Date() }
+        : undefined,
     ...(mode === "timeout" ? { timeoutMs: 2500 } : {}),
   });
   const calls: Call[] = existsSync(log)
@@ -148,4 +152,11 @@ describe("the Antigravity provider", () => {
     expect(dirname(inference?.cwd ?? "")).toBe(dirname(probe?.cwd ?? ""));
     expect(readdirSync(aiRunDir(dataDir))).toEqual([]);
   });
+});
+
+it("withholds the prompt when consent is revoked during authentication", async () => {
+  const { calls, sends, result } = await runCase("revoked");
+  expect(calls).toHaveLength(1);
+  expect(sends).toBe(0);
+  expect(result).toMatchObject({ kind: "not_ready", why: "upkeep_off" });
 });

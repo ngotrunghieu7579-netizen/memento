@@ -77,6 +77,22 @@ const failOn = (store: Store) =>
   );
 
 describe("consent", () => {
+  it("rechecks the original grant after authentication without charging a call", async () => {
+    const store = freshStore();
+    setUpkeep(store, true);
+    const send = vi.fn(() => ok({}));
+    const { map } = providers(async ({ beforeSend }) => {
+      setUpkeep(store, false);
+      setUpkeep(store, true);
+      return beforeSend?.() ?? send();
+    });
+    expect(await ask(store, input(), map)).toMatchObject({ kind: "not_ready", why: "upkeep_off" });
+    expect(send).not.toHaveBeenCalled();
+    expect(runs(store)).toEqual([]);
+    expect(callsToday(store.db)).toBe(0);
+    expect(claudeNotReadyUntil(store.db)).toBeNull();
+  });
+
   it.each(["conflicts", "sorting", "memories"] as const)(
     "%s is refused when the provider was not agreed to, and the mirror is put right",
     async (task) => {

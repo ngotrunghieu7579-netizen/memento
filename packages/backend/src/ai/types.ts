@@ -59,5 +59,11 @@ export type Ask = (store: Store, input: AskInput) => Promise<AskResult>;
 
 /** One provider. Never throws. `key` is absent for Claude Code. */
 export type AskProvider = (
-  input: AskInput & { model: string; key?: string; dataDir: string },
+  input: AskInput & {
+    model: string;
+    key?: string;
+    dataDir: string;
+    /** After asynchronous setup, check again immediately before sending the prompt. */
+    beforeSend?: () => Extract<AskResult, { kind: "not_ready" }> | undefined;
+  },
 ) => Promise<AskResult>;

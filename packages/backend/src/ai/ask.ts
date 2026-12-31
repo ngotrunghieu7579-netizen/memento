@@ -108,18 +108,23 @@ export async function ask(
           now.ai.autonomous !== ai.autonomous))
     );
   };
-  // Credential lookup and contention on the SQLite write lock can take
-  // seconds. A grant revoked during either wait must prevent the send.
-  if (settingsChanged()) {
-    if (counted)
-      writeTx(store, () =>
-        store.db.prepare("delete from maintenance_reservation where id=?").run(ticket),
-      );
+  const beforeSend = () => {
+    if (!settingsChanged()) return undefined;
     return {
       kind: "not_ready",
       why: UPKEEP_TASKS.includes(input.task) ? "upkeep_off" : "settings_unreadable",
       retryAt: inMs(CHANGED_RETRY_MS),
-    };
+    } as const;
+  };
+  // Credential lookup and contention on the SQLite write lock can take
+  // seconds. A grant revoked during either wait must prevent the send.
+  const blocked = beforeSend();
+  if (blocked) {
+    if (counted)
+      writeTx(store, () =>
+        store.db.prepare("delete from maintenance_reservation where id=?").run(ticket),
+      );
+    return blocked;
   }
   appendLog(
     store.dataDir,
@@ -128,7 +133,13 @@ export async function ask(
   );
   let result: AskResult;
   try {
-    result = await providers[provider]({ ...input, model, key, dataDir: store.dataDir });
+    result = await providers[provider]({
+      ...input,
+      model,
+      key,
+      dataDir: store.dataDir,
+      beforeSend,
+    });
   } catch {
     // A provider must not throw. If one does, its message could quote the request: never keep it.
     result = { kind: "failed", detail: `${PROVIDER_NAME[provider]} failed unexpectedly.` };
