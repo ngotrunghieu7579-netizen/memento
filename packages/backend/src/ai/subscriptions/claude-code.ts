@@ -3,22 +3,15 @@
 import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type ClaudeBin, resolveClaudeBin } from "../claude-paths.js";
-import { readConfig, type SummarizerConfig } from "../config.js";
-import { appendLog } from "../logs.js";
-import { cmdShimRefusal, notInstalled, spawnClaude } from "../summarize/run-claude.js";
-import { DEFAULT_TIMEOUT_MS, notReadyAt, parseReply } from "./shared.js";
-import type { AskProvider, AskResult, Usage } from "./types.js";
+import { type ClaudeBin, resolveClaudeBin } from "../../claude-paths.js";
+import { readConfig, type SummarizerConfig } from "../../config.js";
+import { appendLog } from "../../logs.js";
+import { aiRunDir } from "../run-dir.js";
+import { DEFAULT_TIMEOUT_MS, notReadyAt, parseReply } from "../shared.js";
+import type { AskProvider, AskResult, Usage } from "../types.js";
+import { cmdShimRefusal, notInstalled, spawnClaude } from "./run-claude.js";
 
 type Env = Record<string, string | undefined>;
-
-/**
- * The one folder every run starts in: neutral, so no project's CLAUDE.md or settings apply, and
- * fixed, so the capture sweep can tell these runs from the user's sessions and skip them.
- */
-export function aiRunDir(dataDir: string): string {
-  return join(dataDir, "ai");
-}
 
 export interface ClaudeCodeOptions {
   env?: Env;

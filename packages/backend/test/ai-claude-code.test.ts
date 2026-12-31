@@ -4,7 +4,8 @@ import { existsSync, readdirSync, readFileSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { aiRunDir, claudeCodeProvider } from "../src/ai/claude-code.js";
+import { aiRunDir } from "../src/ai/run-dir.js";
+import { claudeCodeProvider } from "../src/ai/subscriptions/claude-code.js";
 import { freshDataDir } from "./helpers.js";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-claude.mjs", import.meta.url));

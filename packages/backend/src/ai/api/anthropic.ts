@@ -1,14 +1,8 @@
 // Anthropic with the user's own key (Messages API). The SDK is loaded on first use, so hooks and
 // the worker don't pay for it.
-import {
-  count,
-  DEFAULT_TIMEOUT_MS,
-  fromError,
-  guardedFetch,
-  type ProviderOptions,
-  parseReply,
-} from "./shared.js";
-import type { AskProvider, Usage } from "./types.js";
+import { count, DEFAULT_TIMEOUT_MS, parseReply } from "../shared.js";
+import type { AskProvider, Usage } from "../types.js";
+import { fromError, guardedFetch, type ProviderOptions } from "./http.js";
 
 /** Above this the SDK refuses a long call that doesn't stream. */
 const STREAM_ABOVE_TOKENS = 8_000;

@@ -1,43 +1,8 @@
 // The one contract between Memento's features and whichever AI model the user chose. A feature
 // builds a prompt and a schema and gets parsed JSON back; it never learns which provider answered.
-// Type-only imports: config.ts (hooks load it) may import this file.
 import type { Store } from "../db/open.js";
 
-export const PROVIDERS = ["claude-code", "anthropic", "openai", "google"] as const;
-export type Provider = (typeof PROVIDERS)[number];
-/** The providers that need the user's own key. */
-export type KeyProvider = Exclude<Provider, "claude-code">;
-
-export const DEFAULT_MODEL: Record<Provider, string> = {
-  "claude-code": "haiku",
-  anthropic: "claude-haiku-5-5",
-  openai: "gpt-6-luna",
-  google: "gemini-3.5-flash-lite",
-};
-
-/** The models Settings offers. `price`: US dollars per million tokens in and out, as of 2026-12. */
-export const MODELS: Record<
-  Provider,
-  readonly { id: string; label: string; price: readonly [number, number] | null }[]
-> = {
-  "claude-code": [
-    { id: "haiku", label: "Haiku", price: null },
-    { id: "sonnet", label: "Sonnet", price: null },
-  ],
-  anthropic: [
-    { id: "claude-haiku-5-5", label: "Claude Haiku 5.5", price: [0.1, 0.5] },
-    { id: "claude-sonnet-5-6", label: "Claude Sonnet 5.6", price: [2, 10] },
-  ],
-  openai: [{ id: "gpt-6-luna", label: "GPT-6 Luna", price: [0.1, 0.5] }],
-  google: [{ id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite", price: [0.3, 2.5] }],
-};
-
-export const PROVIDER_NAME: Record<Provider, string> = {
-  "claude-code": "Claude Code",
-  anthropic: "Anthropic",
-  openai: "OpenAI",
-  google: "Google",
-};
+export type { KeyProvider, Provider } from "./providers.js";
 
 /**
  * What a call is for. `summary` and `test` (Settings' connection test, which the user

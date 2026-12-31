@@ -1,4 +1,4 @@
-import type { AiSettings, Provider } from "@kepler/backend/protocol";
+import type { AiSettings, KeyProvider, Provider } from "@kepler/backend/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -168,7 +168,7 @@ function AiRows({ ai }: { ai: AiSettings }) {
           <KeyRow
             // A new provider starts with an empty field.
             key={shown.id}
-            provider={shown.id as Exclude<Provider, "claude-code">}
+            provider={shown.id as KeyProvider}
             hasKey={shown.hasKey}
             pending={pending && { model: pending.model, current: inUse?.name ?? ai.provider }}
             onCancel={() => setPending(null)}
@@ -225,7 +225,7 @@ function KeyRow({
   onStored,
   onChanged,
 }: {
-  provider: Exclude<Provider, "claude-code">;
+  provider: KeyProvider;
   hasKey: boolean;
   /** Set while this provider is picked but not yet in use. */
   pending: { model: string; current: string } | null;

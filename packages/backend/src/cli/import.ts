@@ -1,7 +1,7 @@
 // `kepler import [--yes]`: copies every existing Claude Code transcript into Kepler, then offers to
 // summarize the sessions from the last 30 days, slowly, in the background. Older sessions are
 // summarized the first time they are opened.
-import { PROVIDER_NAME } from "../ai/types.js";
+import { PROVIDER_NAME } from "../ai/providers.js";
 import { readConfig } from "../config.js";
 import { confirm } from "../connect/prompt.js";
 import { openStore } from "../db/open.js";

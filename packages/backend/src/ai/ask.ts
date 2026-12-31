@@ -5,20 +5,14 @@ import { readAiChoice } from "../config.js";
 import { type Store, writeTx } from "../db/open.js";
 import { clearClaudeNotReady, markNotReady } from "../jobs/state.js";
 import { appendLog } from "../logs.js";
-import { anthropic } from "./anthropic.js";
-import { claudeCode } from "./claude-code.js";
-import { google } from "./google.js";
+import { anthropic } from "./api/anthropic.js";
+import { google } from "./api/google.js";
+import { openai } from "./api/openai.js";
 import { readKey } from "./keys.js";
 import { localDay, overDailyLimit } from "./limits.js";
-import { openai } from "./openai.js";
-import {
-  type AiTask,
-  type AskInput,
-  type AskProvider,
-  type AskResult,
-  PROVIDER_NAME,
-  type Provider,
-} from "./types.js";
+import { isKeyProvider, PROVIDER_NAME } from "./providers.js";
+import { claudeCode } from "./subscriptions/claude-code.js";
+import type { AiTask, AskInput, AskProvider, AskResult, Provider } from "./types.js";
 import { syncUpkeep } from "./upkeep.js";
 
 const PROVIDER: Record<Provider, AskProvider> = {
@@ -74,7 +68,7 @@ export async function ask(
     return { kind: "not_ready", why: "daily_limit", retryAt: localDay(new Date(), 1) };
   }
   let key: string | undefined;
-  if (provider !== "claude-code") {
+  if (isKeyProvider(provider)) {
     key = readKey(provider) ?? undefined;
     if (!key) {
       const retryAt = new Date(Date.now() + NO_KEY_RETRY_MS);
@@ -140,7 +134,7 @@ export async function ask(
     result = { kind: "failed", detail: `${PROVIDER_NAME[provider]} failed unexpectedly.` };
   }
   // An answer about settings that are no longer in use says nothing about the ones that are.
-  const changed = settingsChanged() || (provider !== "claude-code" && readKey(provider) !== key);
+  const changed = settingsChanged() || (isKeyProvider(provider) && readKey(provider) !== key);
   if (changed && result.kind === "not_ready")
     result = { ...result, retryAt: inMs(CHANGED_RETRY_MS) };
   writeTx(store, () => {

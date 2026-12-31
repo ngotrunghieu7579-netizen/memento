@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { resolveClaudeBin } from "../src/claude-paths.js";
 import {
   childEnv,
   classifyOutput,
@@ -10,7 +9,8 @@ import {
   notInstalled,
   type RunOutcome,
   spawnClaude,
-} from "../src/summarize/run-claude.js";
+} from "../src/ai/subscriptions/run-claude.js";
+import { resolveClaudeBin } from "../src/claude-paths.js";
 import { freshDataDir } from "./helpers.js";
 
 const FAKE = fileURLToPath(new URL("./fixtures/fake-claude.mjs", import.meta.url));
@@ -79,6 +79,27 @@ describe("claude run outcomes", () => {
     const first = logLines(s).find((l) => "argv" in l);
     expect(first?.credentialEnv).toEqual({});
     expect(first?.otherVar).toBe("yes");
+  });
+
+  it("filters credentials after combining the launcher's environment", async () => {
+    const s = setup("noop");
+    const bin = resolveClaudeBin(s.env, {});
+    if (!bin) throw new Error("Missing test fixture");
+    const result = await spawnClaude({
+      bin: { ...bin, env: { ...bin.env, ANTHROPIC_API_KEY: "fake", OTHER_VAR_KEPT: "kept" } },
+      args: ["-p", "--no-session-persistence"],
+      cwd: s.cwd,
+      env: s.env,
+      stdin: "first\nsecond",
+      timeoutMs: 10_000,
+    });
+    expect(result.outcome.kind).toBe("ok");
+    expect(logLines(s)[0]).toMatchObject({
+      otherVar: "kept",
+      stdin: "first\nsecond",
+      summarizerEnv: "1",
+    });
+    expect(logLines(s)[0]?.credentialEnv).toEqual({});
   });
 
   it("keeps provider overrides, custom headers and prompt telemetry out of every subscription job", () => {

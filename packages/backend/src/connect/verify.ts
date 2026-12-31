@@ -9,7 +9,7 @@ import {
   InitializeResultSchema,
   SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/sdk/types.js";
-import { killTree } from "../summarize/run-claude.js";
+import { killTree } from "../kill-tree.js";
 import type { ConfigAgent } from "../types.js";
 import { readAgentEntry } from "./agents.js";
 import { isPlainObject, readJsonObject } from "./apply.js";

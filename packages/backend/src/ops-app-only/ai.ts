@@ -5,14 +5,15 @@ import { ask } from "../ai/ask.js";
 import { deleteKey, hasKey, writeKey } from "../ai/keys.js";
 import { callsToday, localDay } from "../ai/limits.js";
 import {
-  type Ask,
+  API_PROVIDERS,
   DEFAULT_MODEL,
+  isKeyProvider,
   MODELS,
-  type NotReady,
   PROVIDER_NAME,
   PROVIDERS,
   type Provider,
-} from "../ai/types.js";
+} from "../ai/providers.js";
+import type { Ask, NotReady } from "../ai/types.js";
 import { syncUpkeep } from "../ai/upkeep.js";
 import { CALLS_PER_DAY, readAiChoice, readConfig, writeAiConfig } from "../config.js";
 import { type Store, writeTx } from "../db/open.js";
@@ -20,7 +21,7 @@ import { KeplerError } from "../errors.js";
 import { notReadyWhy, releaseAiWait } from "../jobs/state.js";
 
 const provider = z.enum(PROVIDERS);
-const keyProvider = provider.exclude(["claude-code"]);
+const keyProvider = z.enum(API_PROVIDERS);
 export const setAiInput = z.object({ provider, model: z.string().min(1) });
 export const setAiKeyInput = z.object({
   provider: keyProvider,
@@ -118,8 +119,8 @@ export function aiSettings(store: Store): AiSettings {
       name: PROVIDER_NAME[id],
       models: [...MODELS[id]],
       defaultModel: DEFAULT_MODEL[id],
-      needsKey: id !== "claude-code",
-      hasKey: id !== "claude-code" && hasKey(id),
+      needsKey: isKeyProvider(id),
+      hasKey: isKeyProvider(id) && hasKey(id),
     })),
     // The file, not the database's copy: after a restore the two differ until a worker starts.
     upkeep: ai.upkeep !== null,
