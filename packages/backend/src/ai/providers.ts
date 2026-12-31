@@ -34,6 +34,14 @@ export const MODELS: Record<
   google: [{ id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite", price: [0.3, 2.5] }],
 };
 
+/** Settings groups by company. Consent and billing still belong to the exact connection. */
+export const COMPANY = {
+  "claude-code": "Anthropic",
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  google: "Google",
+} as const satisfies Record<Provider, string>;
+
 export const PROVIDER_NAME: Record<Provider, string> = {
   "claude-code": "Claude Code",
   anthropic: "Anthropic",

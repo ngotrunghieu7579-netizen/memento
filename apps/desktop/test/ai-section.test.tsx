@@ -38,6 +38,8 @@ const PROVIDERS: AiSettings["providers"] = [
   {
     id: "claude-code",
     name: "Claude Code",
+    company: "Anthropic",
+    access: "subscription",
     models: [
       { id: "haiku", label: "Haiku", price: null },
       { id: "sonnet", label: "Sonnet", price: null },
@@ -47,8 +49,20 @@ const PROVIDERS: AiSettings["providers"] = [
     hasKey: false,
   },
   {
+    id: "anthropic",
+    name: "Anthropic",
+    company: "Anthropic",
+    access: "api",
+    models: [{ id: "haiku", label: "Haiku", price: [1, 5] }],
+    defaultModel: "haiku",
+    needsKey: true,
+    hasKey: false,
+  },
+  {
     id: "openai",
     name: "OpenAI",
+    company: "OpenAI",
+    access: "api",
     models: [{ id: "gpt-6-luna", label: "GPT-6 Luna", price: [0.1, 0.5] }],
     defaultModel: "gpt-6-luna",
     needsKey: true,
@@ -57,6 +71,8 @@ const PROVIDERS: AiSettings["providers"] = [
   {
     id: "google",
     name: "Google",
+    company: "Google",
+    access: "api",
     models: [{ id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite", price: [0.3, 2.5] }],
     defaultModel: "gemini-3.5-flash-lite",
     needsKey: true,
@@ -108,22 +124,56 @@ describe("the AI section", () => {
   it("says what the AI does, offers a model only when there are two, and shows the price", async () => {
     const user = userEvent.setup();
     show(<AiSection />);
-    expect((await provider()).value).toBe("claude-code");
+    expect((await provider()).value).toBe("Anthropic");
     expect(screen.getByText(/Writes session summaries, checks memories/)).toBeTruthy();
-    expect(screen.getByText("Uses your Claude plan. No key needed.")).toBeTruthy();
+    expect(screen.getByText(/Uses your Claude subscription quota/)).toBeTruthy();
     await user.selectOptions(screen.getByLabelText("Model"), "sonnet");
     await waitFor(() =>
       expect(called("setAi")[0]?.params).toEqual({ provider: "claude-code", model: "sonnet" }),
     );
-    await user.selectOptions(await provider(), "google");
+    await user.selectOptions(await provider(), "Google");
+    await user.selectOptions(screen.getByLabelText("Access"), "api");
     await waitFor(() => expect(screen.queryByLabelText("Model")).toBeNull());
     expect(screen.getByText("$0.30 in, $2.50 out per million tokens")).toBeTruthy();
+  });
+
+  it("requires an access choice even if a company offers only one", async () => {
+    const user = userEvent.setup();
+    show(<AiSection />);
+    const companies = await provider();
+    expect(Array.from(companies.options, (option) => option.value)).toEqual([
+      "OpenAI",
+      "Anthropic",
+      "Google",
+    ]);
+    await user.selectOptions(companies, "Google");
+    expect((screen.getByLabelText("Access") as HTMLSelectElement).value).toBe("");
+    expect(screen.getByText(/Claude Code is still in use/)).toBeTruthy();
+    expect(screen.queryByLabelText("Model")).toBeNull();
+    expect(screen.queryByLabelText("API key")).toBeNull();
+    expect(called("setAi")).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(companies.value).toBe("Anthropic");
+    expect(document.activeElement).toBe(screen.getByLabelText("Access"));
+    expect(screen.getByText(/Uses your Claude subscription quota/)).toBeTruthy();
+  });
+
+  it("waits for a key before changing how Anthropic is paid", async () => {
+    const user = userEvent.setup();
+    show(<AiSection />);
+    expect((await provider()).value).toBe("Anthropic");
+    await user.selectOptions(screen.getByLabelText("Access"), "api");
+    expect(called("setAi")).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(called("setAi")).toHaveLength(0);
+    expect(screen.queryByLabelText("API key")).toBeNull();
   });
 
   it("keeps the present provider until a key is saved, and never leaves the key behind", async () => {
     const user = userEvent.setup();
     show(<AiSection />);
-    await user.selectOptions(await provider(), "openai");
+    await user.selectOptions(await provider(), "OpenAI");
+    await user.selectOptions(screen.getByLabelText("Access"), "api");
     expect(screen.getByText("Add a key to switch. Claude Code is used until then.")).toBeTruthy();
     expect(called("setAi")).toHaveLength(0);
     const testButton = screen.getByRole("button", { name: "Test the AI connection" });
@@ -160,15 +210,40 @@ describe("the AI section", () => {
     host.handlers.setAiKey = (p) => new Error(`Bad key ${p.key}`);
     const user = userEvent.setup();
     show(<AiSection />);
-    await user.selectOptions(await provider(), "openai");
+    await user.selectOptions(await provider(), "OpenAI");
+    await user.selectOptions(screen.getByLabelText("Access"), "api");
     await user.type(screen.getByLabelText("API key"), SECRET);
     await user.click(screen.getByRole("button", { name: "Save" }));
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).not.toContain(SECRET);
+    expect(called("setAi")).toHaveLength(0);
     await user.click(screen.getByRole("button", { name: "Cancel" }));
-    expect((await provider()).value).toBe("claude-code");
+    expect((await provider()).value).toBe("Anthropic");
     expect(screen.queryByLabelText("API key")).toBeNull();
     expect(document.body.innerHTML).not.toContain(SECRET);
+  });
+
+  it("retries a failed switch without asking for the stored key again", async () => {
+    const setAi = host.handlers.setAi;
+    if (!setAi) throw new Error("Missing setAi test handler");
+    host.handlers.setAi = () => new Error("Couldn't change access.");
+    const user = userEvent.setup();
+    show(<AiSection />);
+    await user.selectOptions(await provider(), "OpenAI");
+    await user.selectOptions(screen.getByLabelText("Access"), "api");
+    await user.type(screen.getByLabelText("API key"), SECRET);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Couldn't change access.")).toBeTruthy();
+    expect(ai.provider).toBe("claude-code");
+    expect((screen.getByLabelText("API key") as HTMLInputElement).value).toBe("");
+    host.handlers.setAi = setAi;
+    await user.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Key saved in Windows Credential Manager")).toBeTruthy();
+    expect(ai.provider).toBe("openai");
+    expect(called("setAiKey")).toHaveLength(1);
+    expect(called("setAi")).toHaveLength(2);
   });
 
   it("replaces and removes a saved key", async () => {
@@ -200,7 +275,8 @@ describe("the AI section", () => {
     });
     await user.selectOptions(mode, "automatic");
     await waitFor(() => expect(mode.value).toBe("automatic"));
-    await user.selectOptions(await provider(), "google");
+    await user.selectOptions(await provider(), "Google");
+    await user.selectOptions(screen.getByLabelText("Access"), "api");
     expect(await screen.findByText(/Turn them on to send saved memories to Google\./)).toBeTruthy();
     expect(mode.value).toBe("local");
   });
@@ -328,7 +404,7 @@ describe("summary coverage", () => {
     await user.click(screen.getByRole("button", { name: "Summarize all" }));
     const dialog = screen.getByRole("alertdialog");
     expect(dialog.textContent).toContain("Summarize 44 sessions?");
-    expect(dialog.textContent).toContain("on your Claude plan");
+    expect(dialog.textContent).toContain("using your subscription quota");
     expect(called("summarizeAll")).toHaveLength(0);
     await user.click(within(dialog).getByRole("button", { name: "Summarize" }));
     expect(await screen.findByText("Queued 44 summaries.")).toBeTruthy();

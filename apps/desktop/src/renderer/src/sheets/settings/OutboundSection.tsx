@@ -10,7 +10,7 @@ import {
 import { useAiSettings, useOutboundLog } from "../../data/queries";
 import { ErrorText, formatWhen, MoreOptions, Rows, Section, SettingRow } from "./Section";
 import styles from "./settings.module.css";
-import { COMPANY, OUTBOUND_COPY } from "./settings-copy";
+import { aiCompany, OUTBOUND_COPY } from "./settings-copy";
 
 const RECENT = 10;
 
@@ -24,7 +24,7 @@ export function OutboundSection() {
   const entries = log.data ?? [];
   const settings = useAiSettings();
   const ai = settings.data;
-  const company = ai ? COMPANY[ai.provider] : "the AI you chose";
+  const company = ai ? aiCompany(ai) : "the AI you chose";
 
   return (
     <Section

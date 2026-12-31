@@ -533,7 +533,30 @@ describe("waiting jobs after a settings change", () => {
   });
 });
 
+it("groups the two Anthropic connections without changing their billing", () => {
+  const routes = aiSettings(freshStore()).providers;
+  expect(
+    routes.filter((p) => p.company === "Anthropic").map((p) => [p.id, p.access, p.needsKey]),
+  ).toEqual([
+    ["claude-code", "subscription", false],
+    ["anthropic", "api", true],
+  ]);
+  for (const p of routes) expect(p.needsKey).toBe(p.access === "api");
+});
+
 describe("a setting changed during a call", () => {
+  it("drops maintenance results after a same-company billing switch", async () => {
+    const store = freshStore();
+    setUpkeep(store, true);
+    const { map, called } = providers(async () => {
+      setAi(store, { provider: "anthropic", model: "claude-haiku-5-5" });
+      return ok({ sorted: true });
+    });
+    expect(await ask(store, input(), map)).toMatchObject({ kind: "not_ready", why: "upkeep_off" });
+    expect(called).toEqual(["claude-code"]);
+    expect(aiSettings(store).upkeep).toBe(false);
+  });
+
   const rejected: AskResult = {
     kind: "not_ready",
     why: "key_rejected",

@@ -6,6 +6,7 @@ import { deleteKey, hasKey, writeKey } from "../ai/keys.js";
 import { callsToday, localDay } from "../ai/limits.js";
 import {
   API_PROVIDERS,
+  COMPANY,
   DEFAULT_MODEL,
   isKeyProvider,
   MODELS,
@@ -46,6 +47,8 @@ export interface AiSettings {
   model: string;
   providers: {
     id: Provider;
+    company: (typeof COMPANY)[Provider];
+    access: "subscription" | "api";
     name: string;
     models: { id: string; label: string; price: readonly [number, number] | null }[];
     defaultModel: string;
@@ -117,6 +120,8 @@ export function aiSettings(store: Store): AiSettings {
     providers: PROVIDERS.map((id) => ({
       id,
       name: PROVIDER_NAME[id],
+      company: COMPANY[id],
+      access: isKeyProvider(id) ? "api" : "subscription",
       models: [...MODELS[id]],
       defaultModel: DEFAULT_MODEL[id],
       needsKey: isKeyProvider(id),

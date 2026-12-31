@@ -32,7 +32,7 @@ import { clientStatus } from "../sheets/settings/connect-notes";
 import { DesktopInstructionsSection } from "../sheets/settings/DesktopInstructionsSection";
 import { MaintenanceMode } from "../sheets/settings/MaintenanceMode";
 import { ErrorText } from "../sheets/settings/Section";
-import { COMPANY } from "../sheets/settings/settings-copy";
+import { aiCompany } from "../sheets/settings/settings-copy";
 import { openFolderOrSay, useAppInfo } from "../sheets/settings/useAppInfo";
 import { useReducedMotion } from "../space/motion";
 import { type FirstRunState, useAppState } from "../state/app-state";
@@ -499,8 +499,8 @@ function SetupMaintenance() {
         }
       />
       <p>
-        AI-assisted and Autonomous send saved notes to {COMPANY[ai.provider]}. Autonomous can retire
-        exact duplicates and verified version changes. You can undo these changes in Settings → AI.
+        AI-assisted and Autonomous send saved notes to {aiCompany(ai)}. Autonomous can retire exact
+        duplicates and verified version changes. You can undo these changes in Settings → AI.
       </p>
       <ErrorText error={save.error} />
     </div>
@@ -513,6 +513,7 @@ function Connect({ status }: { status: ConnectionStatus | null }) {
       <AgentsSection bare firstRun />
       <SetupMaintenance />
       {presence(status, "claude-code") === true && <SummariesLine />}
+      <p className={styles.more}>{SUMMARIES_COPY.chooseAccess(inSettings("ai"))}</p>
       {status?.claudeDesktop.state === "connected" && (
         <div className={styles.more}>
           <DesktopInstructionsSection bare />
