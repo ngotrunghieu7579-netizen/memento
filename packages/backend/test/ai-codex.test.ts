@@ -3,8 +3,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import { aiRunDir } from "../src/ai/run-dir.js";
+import { codex, codexProvider } from "../src/ai/subscriptions/codex.js";
 import { type CliInput, runCli } from "../src/ai/subscriptions/runner.js";
-import { codex, codexProvider } from "./fixtures/codex-prototype.js";
 import { freshDataDir } from "./helpers.js";
 
 vi.mock(import("../src/ai/subscriptions/runner.js"), async (importOriginal) => {
@@ -40,6 +40,7 @@ async function runCase(mode: string, env: NodeJS.ProcessEnv = {}) {
       : runner.runCli(input),
   );
   const result = await codexProvider({
+    verifiedVersion: "memento-codex-fixture-v1",
     command: mode === "missing" ? join(dataDir, "missing.exe") : fixture,
     env,
   })({
@@ -135,8 +136,14 @@ it("leaves a linked run folder untouched", async () => {
   const dataDir = freshDataDir();
   const outside = freshDataDir();
   symlinkSync(outside, aiRunDir(dataDir), "junction");
-  expect((await codexProvider({ command: fixture, env: {} })({ ...query, dataDir })).kind).toBe(
-    "failed",
-  );
+  expect(
+    (
+      await codexProvider({
+        command: fixture,
+        env: {},
+        verifiedVersion: "memento-codex-fixture-v1",
+      })({ ...query, dataDir })
+    ).kind,
+  ).toBe("failed");
   expect(readdirSync(outside)).toEqual([]);
 });

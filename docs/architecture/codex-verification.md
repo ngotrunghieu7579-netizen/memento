@@ -1,6 +1,6 @@
 # Codex subscription verification
 
-The Codex connection is unregistered. The [prototype](../../packages/backend/test/fixtures/codex-prototype.ts) runs only in tests. It requires an explicitly supplied synthetic executable and refuses the real CLI version before sending a prompt.
+The Codex connection is unregistered. The [adapter](../../packages/backend/src/ai/subscriptions/codex.ts) requires an explicitly verified executable and version before sending a prompt. Only tests provide a version and an executable. No live CLI build has passed the acceptance checks.
 
 | Platform | Verified | Blocked |
 | --- | --- | --- |

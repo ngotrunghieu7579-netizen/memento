@@ -3,7 +3,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { aiRunDir } from "../src/ai/run-dir.js";
-import { antigravity, antigravityProvider } from "./fixtures/antigravity-prototype.js";
+import { antigravity, antigravityProvider } from "../src/ai/subscriptions/antigravity.js";
+import { type CliInput, runCli } from "../src/ai/subscriptions/runner.js";
 import { freshDataDir } from "./helpers.js";
 
 const fixture = fileURLToPath(new URL("./fixtures/fake-agy.mjs", import.meta.url));
@@ -33,9 +34,27 @@ interface Call {
 async function runCase(mode: string, extraEnv: NodeJS.ProcessEnv = {}) {
   const dataDir = freshDataDir();
   const log = join(dataDir, "calls.jsonl");
+  const run = (job: CliInput) =>
+    runCli({
+      ...job,
+      command: process.execPath,
+      args: [job.command, ...job.args],
+      env: { ...job.env, FAKE_AGY_MODE: mode, FAKE_AGY_LOG: log },
+    });
   const provider = antigravityProvider({
+    run,
+    verifySession: async (job) => {
+      const probe = await run({
+        ...job,
+        args: ["memento-test-capabilities"],
+        stdin: "",
+        timeoutMs: 10000,
+      });
+      if (probe.kind !== "closed" || probe.exitCode !== 0 || probe.stderr.trim()) return null;
+      return JSON.parse(probe.stdout);
+    },
     command: mode === "missing-binary" ? join(dataDir, "missing.mjs") : fixture,
-    env: { ...process.env, FAKE_AGY_MODE: mode, FAKE_AGY_LOG: log, ...extraEnv },
+    env: extraEnv,
   });
   const result = await provider({
     ...input,

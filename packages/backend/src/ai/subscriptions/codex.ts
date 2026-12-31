@@ -1,19 +1,18 @@
-// Synthetic protocol experiment only. No app entry point imports this file.
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { z } from "zod";
-import { aiRunDir } from "../../src/ai/run-dir.js";
-import { DEFAULT_TIMEOUT_MS, notReadyAt, parseReply } from "../../src/ai/shared.js";
-import { runCli } from "../../src/ai/subscriptions/runner.js";
-import type { AskProvider, AskResult } from "../../src/ai/types.js";
+import { aiRunDir } from "../run-dir.js";
+import { DEFAULT_TIMEOUT_MS, notReadyAt, parseReply } from "../shared.js";
+import type { AskProvider, AskResult } from "../types.js";
+import { runCli } from "./runner.js";
 
 interface CodexOptions {
-  /** Internal test seam. The protocol marker below admits only the synthetic fixture. */
+  /** Only explicitly verified CLI builds can receive prompts. */
+  verifiedVersion?: string;
   command?: string;
   env?: NodeJS.ProcessEnv;
 }
 
-const FIXTURE_VERSION = "memento-codex-fixture-v1";
 const PROBE_TIMEOUT_MS = 5_000;
 const NOT_READY_WAIT_MS = 6 * 60 * 60 * 1_000;
 const API_CREDENTIAL = /^(OPENAI_API_KEY|CODEX_API_KEY)$/i;
@@ -70,10 +69,14 @@ function readTurn(stdout: string, maxOutput: number): AskResult {
   return parseReply("Codex", reply, usage);
 }
 
-export function codexProvider({ command, env = process.env }: CodexOptions = {}): AskProvider {
+export function codexProvider({
+  command,
+  verifiedVersion,
+  env = process.env,
+}: CodexOptions = {}): AskProvider {
   return async (input) => {
     // Official binaries stay paused until their account, tool and persistence controls are verified.
-    if (!command || !isAbsolute(command))
+    if (!verifiedVersion || !command || !isAbsolute(command))
       return failed("Codex subscription isolation has not been verified.");
     const retryAt = new Date(Date.now() + NOT_READY_WAIT_MS);
     if (input.key !== undefined || Object.keys(env).some((name) => API_CREDENTIAL.test(name)))
@@ -113,7 +116,7 @@ export function codexProvider({ command, env = process.env }: CodexOptions = {})
       if (
         version.kind !== "closed" ||
         version.exitCode !== 0 ||
-        version.stdout.trim() !== FIXTURE_VERSION ||
+        version.stdout.trim() !== verifiedVersion ||
         version.stderr.trim()
       ) {
         return failed("Codex subscription isolation has not been verified.");
@@ -154,6 +157,8 @@ export function codexProvider({ command, env = process.env }: CodexOptions = {})
           "shell_tool",
           "--disable",
           "view_image",
+          "--disable",
+          "apps",
           "--config",
           "mcp_servers={}",
           "--config",

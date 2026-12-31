@@ -1,6 +1,6 @@
 # Antigravity subscription verification
 
-The [Antigravity prototype](../../packages/backend/test/fixtures/antigravity-prototype.ts) lives only in the test suite. It has no provider registration. The synthetic fixture exercises a candidate request and response path with no Google account, network call, or installed profile.
+The [Antigravity adapter](../../packages/backend/src/ai/subscriptions/antigravity.ts) requires a trusted session verifier before launching the program. Only tests supply one. It has no provider registration. The synthetic fixture exercises a candidate request and response path with no Google account, network call, or installed profile.
 
 ## Official interface
 
@@ -14,7 +14,7 @@ The [Antigravity prototype](../../packages/backend/test/fixtures/antigravity-pro
 | Platform | Official executable and version | Live result |
 | --- | --- | --- |
 | macOS ARM64 host | The official 1.6.7 macOS ARM64 archive was verified against its manifest SHA-512 and extracted in a temporary directory. | In a clean home, `login --status` returned exit 1 and reported no sign-in. |
-| Windows x64 | Installation and version unverified. | Blocked before launch. |
+| Windows x64 | Guest agent timed out before the executable could be verified. | No verified result. |
 
 No eligible account or live model ID was verified. The fixture attestation is an internal test contract. It checks subscription selection, a pinned model, and the absence of tools, hooks, extensions, and saved sessions. It does not represent a Google command. The fixture launches through the shared CLI runner with a fresh working folder and a narrow child environment, sends one synthetic NDJSON user message, and validates final status, structured output, and cumulative usage. The output-budget check runs after the fixture's response. A verified pre-request output cap and quota behavior are still required for live use.
 

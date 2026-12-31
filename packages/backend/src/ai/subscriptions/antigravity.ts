@@ -1,15 +1,17 @@
-// Synthetic protocol experiment only. No app entry point imports this file.
 import { lstatSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { extname, isAbsolute, join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { aiRunDir } from "../../src/ai/run-dir.js";
-import { DEFAULT_TIMEOUT_MS, notReadyAt } from "../../src/ai/shared.js";
-import { type CliResult, runCli } from "../../src/ai/subscriptions/runner.js";
-import type { AskProvider, AskResult, Usage } from "../../src/ai/types.js";
+import { aiRunDir } from "../run-dir.js";
+import { DEFAULT_TIMEOUT_MS, notReadyAt } from "../shared.js";
+import type { AskProvider, AskResult, Usage } from "../types.js";
+import { type CliInput, type CliResult, runCli } from "./runner.js";
 
 interface AntigravityOptions {
-  /** Internal test seam for a synthetic Node fixture. */
+  /** A signed-in status alone cannot establish subscription billing or isolation.
+   * Keep this unset until the official runtime exposes verifiable controls. */
+  verifySession?: (job: Omit<CliInput, "args" | "stdin">) => Promise<unknown>;
+  run?: typeof runCli;
   command?: string;
   env?: NodeJS.ProcessEnv;
 }
@@ -129,14 +131,7 @@ function parseResult(run: CliResult, input: Request, schema: z.ZodType): AskResu
 export function antigravityProvider(options: AntigravityOptions = {}): AskProvider {
   return async (input) => {
     const { command } = options;
-    // The official CLI has no verified pre-launch billing and isolation attestation.
-    // Only the synthetic fixture can pass this gate.
-    if (
-      process.env.VITEST !== "true" ||
-      !command ||
-      !isAbsolute(command) ||
-      extname(command) !== ".mjs"
-    ) {
+    if (!options.verifySession || !command || !isAbsolute(command)) {
       return failed("Antigravity subscription and isolation controls are unverified.");
     }
     const source = options.env ?? process.env;
@@ -163,36 +158,32 @@ export function antigravityProvider(options: AntigravityOptions = {}): AskProvid
         TMPDIR: cwd,
         TEMP: cwd,
         TMP: cwd,
-        FAKE_AGY_MODE: source.FAKE_AGY_MODE,
-        FAKE_AGY_LOG: source.FAKE_AGY_LOG,
+        XDG_CONFIG_HOME: cwd,
+        XDG_DATA_HOME: cwd,
+        XDG_CACHE_HOME: cwd,
+        APPDATA: cwd,
+        LOCALAPPDATA: cwd,
       };
       const run = {
-        command: process.execPath,
+        command,
         cwd,
         env,
         timeoutMs: input.timeoutMs ?? DEFAULT_TIMEOUT_MS,
       };
-      const status = await runCli({
-        ...run,
-        args: [command, "memento-test-capabilities"],
-        stdin: "",
-        timeoutMs: DEFAULT_TIMEOUT_MS,
-      });
-      if (status.kind !== "closed" || status.exitCode !== 0 || status.stderr.trim())
-        return paused("signed_out");
-      const statusData = z
-        .object({ auth: z.literal("subscription") })
-        .safeParse(JSON.parse(status.stdout));
+      const status = await options.verifySession(run);
+      const statusData = z.object({ auth: z.literal("subscription") }).safeParse(status);
       if (!statusData.success) return paused("signed_out");
-      const capabilities = probe.safeParse(JSON.parse(status.stdout));
+      const capabilities = probe.safeParse(status);
       if (!capabilities.success || capabilities.data.model !== input.model) return failed();
 
       const path = join(cwd, "schema.json");
       writeFileSync(path, JSON.stringify(input.schema), { flag: "wx", mode: 0o600 });
-      const result = await runCli({
+      const result = await (options.run ?? runCli)({
         ...run,
         args: [
-          command,
+          "--no-server",
+          "--disable-slash-commands",
+          "--sandbox",
           "--input-format",
           "stream-json",
           "--output-format",
@@ -215,7 +206,7 @@ export function antigravityProvider(options: AntigravityOptions = {}): AskProvid
         try {
           rmSync(cwd, { force: true, recursive: true });
         } catch {
-          // A locked fixture file must not replace the request outcome.
+          // A locked temporary file must not replace the request outcome.
         }
       }
     }
