@@ -1,15 +1,7 @@
 // OpenAI with the user's own key (Responses API). The SDK is loaded on first use.
-import {
-  count,
-  DEFAULT_TIMEOUT_MS,
-  fromError,
-  guardedFetch,
-  notReady,
-  type ProviderOptions,
-  parseReply,
-  type SdkError,
-} from "./shared.js";
-import type { AskProvider, Usage } from "./types.js";
+import { count, DEFAULT_TIMEOUT_MS, parseReply } from "../shared.js";
+import type { AskProvider, Usage } from "../types.js";
+import { fromError, guardedFetch, notReady, type ProviderOptions, type SdkError } from "./http.js";
 
 /** A 429 that waiting a few minutes will not fix. */
 const NO_CREDIT = /^(insufficient_quota|credit_balance_exhausted)$|_spend_limit_exceeded$/;

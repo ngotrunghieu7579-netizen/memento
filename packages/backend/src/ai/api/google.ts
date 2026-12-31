@@ -1,15 +1,7 @@
 // Google with the user's own key (Interactions API). The SDK is loaded on first use.
-import {
-  count,
-  DEFAULT_TIMEOUT_MS,
-  fromError,
-  guardedFetch,
-  notReady,
-  type ProviderOptions,
-  parseReply,
-  type SdkError,
-} from "./shared.js";
-import type { AskProvider, Usage } from "./types.js";
+import { count, DEFAULT_TIMEOUT_MS, parseReply } from "../shared.js";
+import type { AskProvider, Usage } from "../types.js";
+import { fromError, guardedFetch, notReady, type ProviderOptions, type SdkError } from "./http.js";
 
 /** Google answers a bad key with 400, not 401. */
 const badKey = (e: SdkError): boolean =>

@@ -60,6 +60,8 @@ export const FIRST_RUN_COPY = {
 
 /** Whether Claude Code can write session summaries, on the Connect step. */
 export const SUMMARIES_COPY = {
+  chooseAccess: (where: string) =>
+    `Choose a provider and access method in ${where}. Memento can use your Claude subscription through Claude Code or API credits from Anthropic, OpenAI or Google.`,
   checking: "Checking whether Claude Code can write your session summaries…",
   /** Claude Code's row already says its program wasn't found: this only says what Locate brings. */
   notFound: "Locate Claude Code to enable session summaries.",

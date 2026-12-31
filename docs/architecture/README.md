@@ -240,16 +240,16 @@ claude -p --model haiku --strict-mcp-config --mcp-config <m.json> --settings <s.
 | `--system-prompt "<text>"` | Works on OAuth. Cuts the input from 14.3k to 11.1k tokens. |
 | `--setting-sources project,local` | Works on OAuth. Together with `--system-prompt`, input falls to 9.4k tokens, because the user's output style ("Explanatory" adds Insight boxes to every reply), plugins and skills are no longer loaded. Optional hardening. Add both. |
 
-**As built (2026-12-22).** `ai/claude-code.ts` runs one `claude -p` per call:
+**As built (2026-12-22).** `ai/subscriptions/claude-code.ts` runs one `claude -p` per call:
 
 - No tools and no MCP server: an empty `--mcp-config`, `--strict-mcp-config`, `--tools ""`. The summarizer mode of the MCP server is gone, and Memento saves what the model returns.
 - `--setting-sources project,local`, `disableAllHooks`, `--no-session-persistence`, `--permission-mode dontAsk`, and a system prompt that carries the JSON schema.
 - The prompt goes on stdin and is ended; a transcript is fenced in it as data.
 - Every run starts in `<data>\ai`, which capture and the sweep skip (`capture/own-runs.ts`, which also skips the folders older versions used).
-- The billing variables (`ANTHROPIC_API_KEY` and the like) are removed, so the subscription is used.
+- `ai/subscriptions/run-claude.ts` removes billing variables such as `ANTHROPIC_API_KEY` after merging launcher overrides, so the subscription is used. It also classifies the reply and prepares the diagnostic details.
 - The program is `claude.exe` spawned directly (`shell: false`, `windowsHide`). A `.cmd` install is refused; set `summarizer.claudePath` to `claude.exe`. `KEPLER_CLAUDE_BIN` overrides everything and, if it points at nothing, resolves to "not found", never to the real `claude`.
 - Outcomes are classified on `is_error`, the exit code and `api_error` (`no_credential` means not logged in); a usage limit is matched by text, with a 1 h wait when no reset time is given. The usage-limit shape is still unverified against a real limit.
-- A run is stopped with `taskkill /T /F` when its time is up (summaries: `summarizer.timeoutMs`, 10 minutes). Runs are logged to `logs\ai.log`, summary outcomes to `logs\summarizer.log`.
+- `ai/subscriptions/runner.ts` handles stdin, bounded output and timeouts (summaries: `summarizer.timeoutMs`, 10 minutes). It shares `kill-tree.ts` with Connect and the Claude status check. That utility uses `taskkill /T /F` on Windows and sends `SIGKILL` to the child on POSIX. Runs are logged to `logs\ai.log`, summary outcomes to `logs\summarizer.log`.
 
 **Tool names (spike record; today's run has no tools).** `mcp__<server key in mcp-config>__<tool>`: `mcp__kepler__memory_save`, `mcp__kepler__memory_search`, `mcp__kepler__memory_link`, and later `mcp__kepler__session_write_summary`. The key is `kepler` only because the generated config says so. The built-in `ToolSearch` tool is not present with `--tools ""`, so Kepler tools are called directly.
 

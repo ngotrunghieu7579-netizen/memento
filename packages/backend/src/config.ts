@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DEFAULT_MODEL, PROVIDERS, type Provider } from "./ai/types.js";
+import { DEFAULT_MODEL, PROVIDERS, type Provider } from "./ai/providers.js";
 import { KeplerError } from "./errors.js";
 import { appendLog } from "./logs.js";
 import { plainError } from "./plain-errors.js";

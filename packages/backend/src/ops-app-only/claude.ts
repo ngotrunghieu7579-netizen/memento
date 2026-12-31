@@ -8,11 +8,12 @@ import { execFile, spawn } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
 import { basename, extname, isAbsolute } from "node:path";
 import { z } from "zod";
+import { childEnv } from "../ai/subscriptions/run-claude.js";
 import { type ClaudeBin, codexHome, desktopPresence, locateClaude } from "../claude-paths.js";
 import { readConfig, writeClaudePath } from "../config.js";
 import type { Store } from "../db/open.js";
 import { KeplerError } from "../errors.js";
-import { childEnv, killTree } from "../summarize/run-claude.js";
+import { killTree } from "../kill-tree.js";
 
 export interface ClaudeStatus {
   /** `claude` was found (KEPLER_CLAUDE_BIN, `summarizer.claudePath`, `where claude`, or where it is usually installed). */
@@ -81,7 +82,7 @@ const probe: ClaudeProbe = (bin, env, timeoutMs, args) =>
       resolve(value);
     };
     const child = spawn(bin.command, [...bin.prefixArgs, ...args], {
-      env: { ...env, ...bin.env },
+      env,
       shell: false,
       windowsHide: true,
       stdio: ["ignore", "pipe", "ignore"],
@@ -142,7 +143,7 @@ export async function claudeStatus(
       try {
         const result = await (options.run ?? probe)(
           location.bin,
-          { ...runEnv, ...location.bin.env },
+          runEnv,
           options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
           args,
         );
@@ -152,9 +153,10 @@ export async function claudeStatus(
       }
     };
     // Both at once: one after the other could pass the window's 10 s limit for a call.
+    const runEnv = { ...env, ...location.bin.env };
     const [summarizer, own] = await Promise.all([
-      ask(childEnv(env), SUMMARIZER_STATUS),
-      ask(env, STATUS),
+      ask(childEnv(runEnv), SUMMARIZER_STATUS),
+      ask(runEnv, STATUS),
     ]);
     signedIn = summarizer;
     keyOnly = summarizer === false && own === true;

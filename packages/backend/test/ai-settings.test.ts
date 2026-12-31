@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ask } from "../src/ai/ask.js";
 import { type KeyStore, readKey, setKeyStore, writeKey } from "../src/ai/keys.js";
 import { callsToday } from "../src/ai/limits.js";
+import { isKeyProvider, PROVIDERS } from "../src/ai/providers.js";
 import type { AskInput, AskProvider, AskResult, Provider } from "../src/ai/types.js";
 import { setUpkeep } from "../src/ai/upkeep.js";
 import { readConfig, writeAiConfig } from "../src/config.js";
@@ -180,6 +181,38 @@ describe("settings", () => {
 });
 
 describe("ask", () => {
+  it("only API routes can own keys", async () => {
+    expect(PROVIDERS.filter(isKeyProvider)).toEqual(["anthropic", "openai", "google"]);
+    const { store, call } = setup();
+    expect((await call("setAiKey", { provider: "claude-code", key: KEY })).ok).toBe(false);
+    expect((await call("removeAiKey", { provider: "claude-code" })).ok).toBe(false);
+    const get = vi.fn(() => null);
+    setKeyStore({ ...memoryStore, get });
+    const { map, called } = providers(ok({}));
+    expect((await ask(store, { ...input, task: "test" }, map)).kind).toBe("ok");
+    expect(called).toEqual(["claude-code"]);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it("a second Anthropic connection needs fresh consent", async () => {
+    const { store, call } = setup();
+    setUpkeep(store, true, true, true);
+    expect((await call("setAi", { provider: "claude-code", model: "sonnet" })).ok).toBe(true);
+    expect(readConfig(store.dataDir).ai.upkeep).toBe("claude-code");
+    expect((await call("setAi", { provider: "anthropic", model: "claude-haiku-5-5" })).ok).toBe(
+      true,
+    );
+    expect(readConfig(store.dataDir).ai).toMatchObject({
+      provider: "anthropic",
+      upkeep: null,
+      sorting: false,
+      autonomous: false,
+    });
+    const { map, called } = providers(ok({}));
+    expect(await ask(store, input, map)).toMatchObject({ why: "upkeep_off" });
+    expect(called).toEqual([]);
+  });
+
   it("charges a request spanning local midnight to its reserved day exactly once", async () => {
     const { store, call } = setup();
     setUpkeep(store, true);

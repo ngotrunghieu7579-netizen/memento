@@ -17,7 +17,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ClaudeBin } from "../claude-paths.js";
 import { KeplerError } from "../errors.js";
 import { type BindingChange, commitBinding, redactHandoffKeys } from "../handoffs/access.js";
-import { killTree } from "../summarize/run-claude.js";
+import { killTree } from "../kill-tree.js";
 import {
   knownMarketplacePath,
   MARKETPLACE_NAME,

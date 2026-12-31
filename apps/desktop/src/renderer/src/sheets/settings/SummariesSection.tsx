@@ -86,7 +86,7 @@ export function SummariesSection() {
   return (
     <Section
       id="summaries"
-      description="Memento summarizes finished sessions in the background with the model chosen under AI."
+      description="Memento summarizes finished sessions in the background using the connection chosen under AI."
       onFocus={keep.onFocus}
     >
       <Rows>

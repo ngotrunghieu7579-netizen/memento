@@ -5,14 +5,16 @@ import { ask } from "../ai/ask.js";
 import { deleteKey, hasKey, writeKey } from "../ai/keys.js";
 import { callsToday, localDay } from "../ai/limits.js";
 import {
-  type Ask,
+  API_PROVIDERS,
+  COMPANY,
   DEFAULT_MODEL,
+  isKeyProvider,
   MODELS,
-  type NotReady,
   PROVIDER_NAME,
   PROVIDERS,
   type Provider,
-} from "../ai/types.js";
+} from "../ai/providers.js";
+import type { Ask, NotReady } from "../ai/types.js";
 import { syncUpkeep } from "../ai/upkeep.js";
 import { CALLS_PER_DAY, readAiChoice, readConfig, writeAiConfig } from "../config.js";
 import { type Store, writeTx } from "../db/open.js";
@@ -20,7 +22,7 @@ import { KeplerError } from "../errors.js";
 import { notReadyWhy, releaseAiWait } from "../jobs/state.js";
 
 const provider = z.enum(PROVIDERS);
-const keyProvider = provider.exclude(["claude-code"]);
+const keyProvider = z.enum(API_PROVIDERS);
 export const setAiInput = z.object({ provider, model: z.string().min(1) });
 export const setAiKeyInput = z.object({
   provider: keyProvider,
@@ -45,6 +47,8 @@ export interface AiSettings {
   model: string;
   providers: {
     id: Provider;
+    company: (typeof COMPANY)[Provider];
+    access: "subscription" | "api";
     name: string;
     models: { id: string; label: string; price: readonly [number, number] | null }[];
     defaultModel: string;
@@ -116,10 +120,12 @@ export function aiSettings(store: Store): AiSettings {
     providers: PROVIDERS.map((id) => ({
       id,
       name: PROVIDER_NAME[id],
+      company: COMPANY[id],
+      access: isKeyProvider(id) ? "api" : "subscription",
       models: [...MODELS[id]],
       defaultModel: DEFAULT_MODEL[id],
-      needsKey: id !== "claude-code",
-      hasKey: id !== "claude-code" && hasKey(id),
+      needsKey: isKeyProvider(id),
+      hasKey: isKeyProvider(id) && hasKey(id),
     })),
     // The file, not the database's copy: after a restore the two differ until a worker starts.
     upkeep: ai.upkeep !== null,

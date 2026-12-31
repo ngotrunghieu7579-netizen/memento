@@ -8,15 +8,15 @@ import { join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { anthropic } from "../src/ai/anthropic.js";
+import { anthropic } from "../src/ai/api/anthropic.js";
+import { google } from "../src/ai/api/google.js";
+import { guardedFetch } from "../src/ai/api/http.js";
+import { openai } from "../src/ai/api/openai.js";
 import { ask } from "../src/ai/ask.js";
-import { claudeCodeProvider } from "../src/ai/claude-code.js";
-import { google } from "../src/ai/google.js";
 import { writeKey } from "../src/ai/keys.js";
 import { callsToday } from "../src/ai/limits.js";
-import { openai } from "../src/ai/openai.js";
 import { waitOrThrow } from "../src/ai/outcome.js";
-import { guardedFetch } from "../src/ai/shared.js";
+import { claudeCodeProvider } from "../src/ai/subscriptions/claude-code.js";
 import type { AskInput, AskProvider, AskResult, Provider } from "../src/ai/types.js";
 import { setUpkeep, syncUpkeep } from "../src/ai/upkeep.js";
 import { readConfig, writeAiConfig } from "../src/config.js";
@@ -77,6 +77,22 @@ const failOn = (store: Store) =>
   );
 
 describe("consent", () => {
+  it("rechecks the original grant after authentication without charging a call", async () => {
+    const store = freshStore();
+    setUpkeep(store, true);
+    const send = vi.fn(() => ok({}));
+    const { map } = providers(async ({ beforeSend }) => {
+      setUpkeep(store, false);
+      setUpkeep(store, true);
+      return beforeSend?.() ?? send();
+    });
+    expect(await ask(store, input(), map)).toMatchObject({ kind: "not_ready", why: "upkeep_off" });
+    expect(send).not.toHaveBeenCalled();
+    expect(runs(store)).toEqual([]);
+    expect(callsToday(store.db)).toBe(0);
+    expect(claudeNotReadyUntil(store.db)).toBeNull();
+  });
+
   it.each(["conflicts", "sorting", "memories"] as const)(
     "%s is refused when the provider was not agreed to, and the mirror is put right",
     async (task) => {
@@ -533,7 +549,30 @@ describe("waiting jobs after a settings change", () => {
   });
 });
 
+it("groups the two Anthropic connections without changing their billing", () => {
+  const routes = aiSettings(freshStore()).providers;
+  expect(
+    routes.filter((p) => p.company === "Anthropic").map((p) => [p.id, p.access, p.needsKey]),
+  ).toEqual([
+    ["claude-code", "subscription", false],
+    ["anthropic", "api", true],
+  ]);
+  for (const p of routes) expect(p.needsKey).toBe(p.access === "api");
+});
+
 describe("a setting changed during a call", () => {
+  it("drops maintenance results after a same-company billing switch", async () => {
+    const store = freshStore();
+    setUpkeep(store, true);
+    const { map, called } = providers(async () => {
+      setAi(store, { provider: "anthropic", model: "claude-haiku-5-5" });
+      return ok({ sorted: true });
+    });
+    expect(await ask(store, input(), map)).toMatchObject({ kind: "not_ready", why: "upkeep_off" });
+    expect(called).toEqual(["claude-code"]);
+    expect(aiSettings(store).upkeep).toBe(false);
+  });
+
   const rejected: AskResult = {
     kind: "not_ready",
     why: "key_rejected",

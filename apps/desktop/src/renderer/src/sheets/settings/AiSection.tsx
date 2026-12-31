@@ -1,4 +1,4 @@
-import type { AiSettings, Provider } from "@kepler/backend/protocol";
+import type { AiSettings, KeyProvider, Provider } from "@kepler/backend/protocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
@@ -27,10 +27,13 @@ import {
   SettingRow,
 } from "./Section";
 import styles from "./settings.module.css";
-import { AI_COPY, aiProblem, COMPANY } from "./settings-copy";
+import { AI_COPY, aiCompany, aiProblem } from "./settings-copy";
 
 /** The daily limit's range, as the back end has it, and what turning "No limit" off restores. */
 const CALLS = { min: 1, max: 5000, usual: 200 };
+const COMPANIES = ["OpenAI", "Anthropic", "Google"] as const;
+const ACCESS_LABELS = { subscription: "Subscription", api: "API credits" };
+type Route = AiSettings["providers"][number];
 
 /**
  * The one AI provider and model every job uses, its key, and whether memories may be sent for
@@ -55,20 +58,29 @@ export function AiSection() {
 
 function AiRows({ ai }: { ai: AiSettings }) {
   const providerId = useId();
+  const accessId = useId();
   const modelId = useId();
+  const accessField = useRef<HTMLSelectElement>(null);
   const cache = useQueryClient();
   const refresh = useRefreshSettings();
   const setAi = useHostMutation("setAi");
   const test = useHostMutation("testAi");
-  /** A provider picked but not yet in use: it has no saved key. */
+  const [company, setCompany] = useState<Route["company"] | null>(null);
   const [pending, setPending] = useState<{ provider: Provider; model: string } | null>(null);
-  /** Said when changing company turned upkeep off. */
+  const [keyBusy, setKeyBusy] = useState(false);
   const [turnedOff, setTurnedOff] = useState("");
 
-  const shownId = pending?.provider ?? ai.provider;
-  const shownModel = pending?.model ?? ai.model;
-  const shown = ai.providers.find((p) => p.id === shownId);
   const inUse = ai.providers.find((p) => p.id === ai.provider);
+  const shownCompany = company ?? inUse?.company;
+  const routes = ai.providers.filter((p) => p.company === shownCompany);
+  const shown = pending
+    ? routes.find((p) => p.id === pending.provider)
+    : company
+      ? undefined
+      : inUse;
+  const shownModel = pending?.model ?? ai.model;
+  const changing = company !== null || pending !== null;
+  const saving = setAi.isPending || keyBusy;
   const price = shown?.models.find((m) => m.id === shownModel)?.price;
   const handSet = shown && !shown.models.some((m) => m.id === shownModel);
 
@@ -77,27 +89,50 @@ function AiRows({ ai }: { ai: AiSettings }) {
     const before = cache.getQueryData<AiSettings>(keys.aiSettings()) ?? ai;
     cache.setQueryData(keys.aiSettings(), next);
     if (before.upkeep && !next.upkeep && before.provider !== next.provider)
-      setTurnedOff(AI_COPY.upkeepTurnedOff(COMPANY[next.provider]));
+      setTurnedOff(AI_COPY.upkeepTurnedOff(aiCompany(next)));
     else if (next.upkeep) setTurnedOff("");
     test.reset();
     refresh("jobStatus");
   }
 
-  function choose(provider: Provider, model: string) {
-    if (setAi.isPending) return;
-    const picked = ai.providers.find((p) => p.id === provider);
+  function cancel() {
+    setCompany(null);
+    setPending(null);
+    setAi.reset();
     test.reset();
-    if (picked?.needsKey && !picked.hasKey) {
-      setPending({ provider, model });
+    accessField.current?.focus();
+  }
+
+  function choose(route: Route, model: string) {
+    if (saving) return;
+    test.reset();
+    setAi.reset();
+    if (
+      route.id !== ai.provider &&
+      route.needsKey &&
+      (!route.hasKey || pending?.provider === route.id)
+    ) {
+      setPending({ provider: route.id, model });
       return;
     }
     setPending(null);
-    if (provider !== ai.provider || model !== ai.model)
-      setAi.mutate({ provider, model }, { onSuccess: apply });
+    if (route.id === ai.provider && model === ai.model) {
+      setCompany(null);
+      return;
+    }
+    setAi.mutate(
+      { provider: route.id, model },
+      {
+        onSuccess: (next) => {
+          setCompany(null);
+          apply(next);
+        },
+      },
+    );
   }
 
   function runTest() {
-    if (test.isPending || pending) return;
+    if (test.isPending || changing || saving) return;
     test.mutate(
       {},
       // The wait's end time, and a changed not-ready mark, are in the settings.
@@ -123,28 +158,73 @@ function AiRows({ ai }: { ai: AiSettings }) {
   return (
     <>
       <Rows>
-        <SettingRow
-          title="Provider"
-          titleFor={providerId}
-          help={shownId === "claude-code" ? AI_COPY.plan : price ? AI_COPY.price(price) : undefined}
-        >
+        <SettingRow title="Provider" titleFor={providerId}>
           <select
             id={providerId}
             className={controls.select}
-            value={shownId}
-            aria-disabled={setAi.isPending || undefined}
+            value={shownCompany ?? ""}
+            aria-disabled={saving || undefined}
             onChange={(event) => {
-              const next = ai.providers.find((p) => p.id === event.target.value);
-              if (!next) return;
-              choose(next.id, next.id === ai.provider ? ai.model : next.defaultModel);
+              if (saving) return;
+              const selected = ai.providers.find((p) => p.company === event.target.value);
+              if (!selected) return;
+              setCompany(selected.company);
+              setPending(null);
+              setAi.reset();
+              test.reset();
             }}
           >
-            {ai.providers.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
+            {COMPANIES.filter((name) => ai.providers.some((p) => p.company === name)).map(
+              (name) => (
+                <option key={name} value={name}>
+                  {name}
+                </option>
+              ),
+            )}
           </select>
+        </SettingRow>
+        <SettingRow
+          title="Access"
+          titleFor={accessId}
+          help={
+            shown?.access === "subscription"
+              ? AI_COPY.plan
+              : price
+                ? AI_COPY.price(price)
+                : changing && !pending
+                  ? AI_COPY.chooseAccess(inUse?.name ?? ai.provider)
+                  : undefined
+          }
+        >
+          <div className={styles.keyForm}>
+            <select
+              ref={accessField}
+              id={accessId}
+              className={controls.select}
+              value={shown?.access ?? ""}
+              aria-disabled={saving || undefined}
+              onChange={(event) => {
+                const route = routes.find((p) => p.access === event.target.value);
+                if (route) choose(route, route.id === ai.provider ? ai.model : route.defaultModel);
+              }}
+            >
+              {!shown && (
+                <option value="" disabled>
+                  Choose access
+                </option>
+              )}
+              {routes.map((route) => (
+                <option key={route.id} value={route.access}>
+                  {ACCESS_LABELS[route.access]}
+                </option>
+              ))}
+            </select>
+            {company && !pending && !saving && (
+              <button type="button" className={controls.button} onClick={cancel}>
+                Cancel
+              </button>
+            )}
+          </div>
         </SettingRow>
         {shown && (shown.models.length > 1 || handSet) && (
           <SettingRow title="Model" titleFor={modelId}>
@@ -152,8 +232,8 @@ function AiRows({ ai }: { ai: AiSettings }) {
               id={modelId}
               className={controls.select}
               value={shownModel}
-              aria-disabled={setAi.isPending || undefined}
-              onChange={(event) => choose(shownId, event.target.value)}
+              aria-disabled={saving || undefined}
+              onChange={(event) => choose(shown, event.target.value)}
             >
               {handSet && <option value={shownModel}>{`${shownModel} (set by hand)`}</option>}
               {shown.models.map((m) => (
@@ -168,12 +248,14 @@ function AiRows({ ai }: { ai: AiSettings }) {
           <KeyRow
             // A new provider starts with an empty field.
             key={shown.id}
-            provider={shown.id as Exclude<Provider, "claude-code">}
+            provider={shown.id as KeyProvider}
             hasKey={shown.hasKey}
             pending={pending && { model: pending.model, current: inUse?.name ?? ai.provider }}
-            onCancel={() => setPending(null)}
+            onCancel={cancel}
+            onBusy={setKeyBusy}
             onStored={(next) => cache.setQueryData(keys.aiSettings(), next)}
             onChanged={(next) => {
+              setCompany(null);
               setPending(null);
               apply(next);
             }}
@@ -185,9 +267,11 @@ function AiRows({ ai }: { ai: AiSettings }) {
             <span role="status">
               {pending
                 ? "Save a key first."
-                : test.isPending
-                  ? "Testing…"
-                  : testResult || "Sends one small request."}
+                : changing
+                  ? "Choose access first."
+                  : test.isPending
+                    ? "Testing…"
+                    : testResult || "Sends one small request."}
             </span>
           }
         >
@@ -195,13 +279,14 @@ function AiRows({ ai }: { ai: AiSettings }) {
             type="button"
             className={controls.secondary}
             aria-label="Test the AI connection"
-            aria-disabled={test.isPending || !!pending || undefined}
+            aria-disabled={test.isPending || changing || saving || undefined}
             onClick={runTest}
           >
             Test
           </button>
         </SettingRow>
       </Rows>
+      {changing && ai.upkeep && <Result>{AI_COPY.upkeepReset}</Result>}
       <ErrorText error={setAi.error} />
       <ErrorText error={test.error} stillRunning="The test may still be running." />
 
@@ -222,14 +307,16 @@ function KeyRow({
   hasKey,
   pending,
   onCancel,
+  onBusy,
   onStored,
   onChanged,
 }: {
-  provider: Exclude<Provider, "claude-code">;
+  provider: KeyProvider;
   hasKey: boolean;
   /** Set while this provider is picked but not yet in use. */
   pending: { model: string; current: string } | null;
   onCancel(): void;
+  onBusy(busy: boolean): void;
   /** The key is in: the settings as they are now, before any switch to the provider. */
   onStored(next: AiSettings): void;
   onChanged(next: AiSettings): void;
@@ -256,6 +343,7 @@ function KeyRow({
     const retry = !key && !!pending && hasKey;
     if (!input || (!key && !retry) || busy) return;
     setBusy(true);
+    onBusy(true);
     setFailure("");
     setDone("");
     try {
@@ -276,11 +364,14 @@ function KeyRow({
       setFailure(key && sentence.includes(key) ? GENERIC_ERROR : sentence);
     } finally {
       setBusy(false);
+      onBusy(false);
     }
   }
 
   async function remove() {
     setAsking(false);
+    setBusy(true);
+    onBusy(true);
     setFailure("");
     setDone("");
     try {
@@ -288,6 +379,9 @@ function KeyRow({
       setDone("Key removed.");
     } catch (error) {
       setFailure(errorSentence(error));
+    } finally {
+      setBusy(false);
+      onBusy(false);
     }
   }
 
@@ -326,7 +420,9 @@ function KeyRow({
               <button
                 type="button"
                 className={controls.button}
+                aria-disabled={busy || undefined}
                 onClick={() => {
+                  if (busy) return;
                   setFailure("");
                   if (replacing) setReplacing(false);
                   else onCancel();
@@ -342,7 +438,9 @@ function KeyRow({
               type="button"
               className={controls.secondary}
               aria-label="Replace key"
+              aria-disabled={busy || undefined}
               onClick={() => {
+                if (busy) return;
                 setDone("");
                 setReplacing(true);
               }}
@@ -353,7 +451,10 @@ function KeyRow({
               type="button"
               className={controls.button}
               aria-label="Remove key"
-              onClick={() => setAsking(true)}
+              aria-disabled={busy || undefined}
+              onClick={() => {
+                if (!busy) setAsking(true);
+              }}
             >
               Remove
             </button>
@@ -453,7 +554,7 @@ function Upkeep({ ai, apply }: { ai: AiSettings; apply(next: AiSettings): void }
         <SettingRow
           title="Automatic sorting"
           titleFor={sortingId}
-          help={`AI modes send saved memories to ${COMPANY[ai.provider]}. Sorting can file them into existing sections.`}
+          help={`AI modes send saved memories to ${aiCompany(ai)}. Sorting can file them into existing sections.`}
         >
           <input
             type="checkbox"

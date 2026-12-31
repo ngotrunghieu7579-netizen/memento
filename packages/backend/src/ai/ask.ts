@@ -5,20 +5,14 @@ import { readAiChoice } from "../config.js";
 import { type Store, writeTx } from "../db/open.js";
 import { clearClaudeNotReady, markNotReady } from "../jobs/state.js";
 import { appendLog } from "../logs.js";
-import { anthropic } from "./anthropic.js";
-import { claudeCode } from "./claude-code.js";
-import { google } from "./google.js";
+import { anthropic } from "./api/anthropic.js";
+import { google } from "./api/google.js";
+import { openai } from "./api/openai.js";
 import { readKey } from "./keys.js";
 import { localDay, overDailyLimit } from "./limits.js";
-import { openai } from "./openai.js";
-import {
-  type AiTask,
-  type AskInput,
-  type AskProvider,
-  type AskResult,
-  PROVIDER_NAME,
-  type Provider,
-} from "./types.js";
+import { isKeyProvider, PROVIDER_NAME } from "./providers.js";
+import { claudeCode } from "./subscriptions/claude-code.js";
+import type { AiTask, AskInput, AskProvider, AskResult, Provider } from "./types.js";
 import { syncUpkeep } from "./upkeep.js";
 
 const PROVIDER: Record<Provider, AskProvider> = {
@@ -74,7 +68,7 @@ export async function ask(
     return { kind: "not_ready", why: "daily_limit", retryAt: localDay(new Date(), 1) };
   }
   let key: string | undefined;
-  if (provider !== "claude-code") {
+  if (isKeyProvider(provider)) {
     key = readKey(provider) ?? undefined;
     if (!key) {
       const retryAt = new Date(Date.now() + NO_KEY_RETRY_MS);
@@ -114,18 +108,23 @@ export async function ask(
           now.ai.autonomous !== ai.autonomous))
     );
   };
-  // Credential lookup and contention on the SQLite write lock can take
-  // seconds. A grant revoked during either wait must prevent the send.
-  if (settingsChanged()) {
-    if (counted)
-      writeTx(store, () =>
-        store.db.prepare("delete from maintenance_reservation where id=?").run(ticket),
-      );
+  const beforeSend = () => {
+    if (!settingsChanged()) return undefined;
     return {
       kind: "not_ready",
       why: UPKEEP_TASKS.includes(input.task) ? "upkeep_off" : "settings_unreadable",
       retryAt: inMs(CHANGED_RETRY_MS),
-    };
+    } as const;
+  };
+  // Credential lookup and contention on the SQLite write lock can take
+  // seconds. A grant revoked during either wait must prevent the send.
+  const blocked = beforeSend();
+  if (blocked) {
+    if (counted)
+      writeTx(store, () =>
+        store.db.prepare("delete from maintenance_reservation where id=?").run(ticket),
+      );
+    return blocked;
   }
   appendLog(
     store.dataDir,
@@ -134,13 +133,19 @@ export async function ask(
   );
   let result: AskResult;
   try {
-    result = await providers[provider]({ ...input, model, key, dataDir: store.dataDir });
+    result = await providers[provider]({
+      ...input,
+      model,
+      key,
+      dataDir: store.dataDir,
+      beforeSend,
+    });
   } catch {
     // A provider must not throw. If one does, its message could quote the request: never keep it.
     result = { kind: "failed", detail: `${PROVIDER_NAME[provider]} failed unexpectedly.` };
   }
   // An answer about settings that are no longer in use says nothing about the ones that are.
-  const changed = settingsChanged() || (provider !== "claude-code" && readKey(provider) !== key);
+  const changed = settingsChanged() || (isKeyProvider(provider) && readKey(provider) !== key);
   if (changed && result.kind === "not_ready")
     result = { ...result, retryAt: inMs(CHANGED_RETRY_MS) };
   writeTx(store, () => {

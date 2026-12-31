@@ -71,6 +71,8 @@ function serve() {
         {
           id: "claude-code",
           name: "Claude Code",
+          company: "Anthropic",
+          access: "subscription",
           models: [{ id: "haiku", label: "Haiku", price: null }],
           defaultModel: "haiku",
           needsKey: false,

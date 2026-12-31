@@ -1,7 +1,7 @@
 // Starting a headless `claude` and reading how it ended. The AI provider and the other places that
 // run `claude` share these.
-import { type ChildProcess, spawn } from "node:child_process";
-import type { ClaudeBin } from "../claude-paths.js";
+import type { ClaudeBin } from "../../claude-paths.js";
+import { runCli } from "./runner.js";
 
 /**
  * Variables that make `claude -p` bill an API account (or a cloud provider) instead of the
@@ -50,10 +50,6 @@ const LIMITED_FALLBACK_MS = HOUR_MS;
 const OFFLINE =
   /\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENETUNREACH|EHOSTUNREACH)\b|fetch failed|connection error|unable to connect|network error/i;
 const OFFLINE_WAIT_MS = 5 * 60_000;
-/** Output beyond this is dropped: the result JSON is small. */
-const MAX_OUTPUT_CHARS = 5_000_000;
-/** After the kill, wait this long for the process to close before giving up on it. */
-const KILL_GRACE_MS = 5_000;
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
@@ -139,24 +135,6 @@ export function classifyOutput(r: {
   };
 }
 
-/** Kills the process and everything it started. */
-export function killTree(child: ChildProcess): void {
-  if (child.pid === undefined) return;
-  if (process.platform === "win32") {
-    try {
-      const k = spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-        windowsHide: true,
-        stdio: "ignore",
-      });
-      k.on("error", () => child.kill());
-      return;
-    } catch {
-      // fall through
-    }
-  }
-  child.kill("SIGKILL");
-}
-
 /** What one `claude -p` process did. `parsed` is its result JSON, when it printed one. */
 export interface ClaudeProcessResult {
   outcome: RunOutcome;
@@ -200,90 +178,44 @@ export function notInstalled(env: Env): { outcome: RunOutcome; detail: string } 
   };
 }
 
-/**
- * Starts one headless `claude` with these arguments, feeds it stdin, and classifies how it ended.
- * The child never gets the billing variables (childEnv); it is stopped, with everything it
- * started, after `timeoutMs`. Never throws.
- */
-export function spawnClaude(options: SpawnClaudeOptions): Promise<ClaudeProcessResult> {
+/** Starts one headless Claude process with the filtered subscription environment. */
+export async function spawnClaude(options: SpawnClaudeOptions): Promise<ClaudeProcessResult> {
   const { bin, timeoutMs } = options;
-  return new Promise<ClaudeProcessResult>((resolve) => {
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    let settled = false;
-    let graceTimer: NodeJS.Timeout | undefined;
-    let timer: NodeJS.Timeout | undefined;
-    const settle = (
-      outcome: RunOutcome,
-      detail: string,
-      parsed: Record<string, unknown> | null = null,
-    ) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      clearTimeout(graceTimer);
-      resolve({ outcome, detail, parsed });
-    };
-    const timeoutMessage = () => `claude timed out after ${timeoutMs} ms and was stopped`;
-
-    let child: ChildProcess;
-    try {
-      child = spawn(bin.command, [...bin.prefixArgs, ...options.args], {
-        cwd: options.cwd,
-        env: { ...childEnv(options.env), ...bin.env },
-        shell: false,
-        windowsHide: true,
-        stdio: ["pipe", "pipe", "pipe"],
-      });
-    } catch (e) {
-      settle({ kind: "error", message: `could not start claude: ${String(e)}` }, "spawn error");
-      return;
-    }
-
-    timer = setTimeout(() => {
-      timedOut = true;
-      killTree(child);
-      graceTimer = setTimeout(
-        () => settle({ kind: "error", message: timeoutMessage() }, "killed"),
-        KILL_GRACE_MS,
-      );
-    }, timeoutMs);
-
-    child.stdout?.setEncoding("utf8");
-    child.stderr?.setEncoding("utf8");
-    child.stdout?.on("data", (d: string) => {
-      if (stdout.length < MAX_OUTPUT_CHARS) stdout += d;
-    });
-    child.stderr?.on("data", (d: string) => {
-      if (stderr.length < MAX_OUTPUT_CHARS) stderr += d;
-    });
-    child.stdin?.on("error", () => {
-      // The program may exit before reading the prompt: the exit code says why.
-    });
-    child.stdin?.end(options.stdin);
-
-    child.on("error", (e: NodeJS.ErrnoException) => {
-      if (e.code === "ENOENT") {
-        settle(
-          { kind: "not_installed", retryAt: new Date(Date.now() + NOT_READY_WAIT_MS) },
-          `spawn ${e.code}`,
-        );
-      } else {
-        settle({ kind: "error", message: `could not start claude: ${e.message}` }, "spawn error");
-      }
-    });
-    child.on("close", (code) => {
-      if (timedOut) {
-        settle({ kind: "error", message: timeoutMessage() }, `exit=${code}`);
-        return;
-      }
-      const outcome = classifyOutput({ exitCode: code, stdout, stderr, now: new Date() });
-      const parsed = parseResult(stdout);
-      const cost =
-        parsed && typeof parsed.total_cost_usd === "number" ? parsed.total_cost_usd : "?";
-      const turns = parsed && typeof parsed.num_turns === "number" ? parsed.num_turns : "?";
-      settle(outcome, `exit=${code} cost=${cost} turns=${turns}`, parsed);
-    });
+  const result = await runCli({
+    command: bin.command,
+    args: [...bin.prefixArgs, ...options.args],
+    cwd: options.cwd,
+    env: childEnv({ ...options.env, ...bin.env }),
+    stdin: options.stdin,
+    timeoutMs,
   });
+
+  if (result.kind === "spawn_error") {
+    const { code } = result;
+    return code === "ENOENT"
+      ? {
+          outcome: { kind: "not_installed", retryAt: new Date(Date.now() + NOT_READY_WAIT_MS) },
+          detail: "spawn ENOENT",
+          parsed: null,
+        }
+      : {
+          outcome: { kind: "error", message: "could not start claude" },
+          detail: "spawn error",
+          parsed: null,
+        };
+  }
+  if (result.kind === "timeout") {
+    return {
+      outcome: { kind: "error", message: `claude timed out after ${timeoutMs} ms and was stopped` },
+      detail: result.exitCode === null ? "killed" : `exit=${result.exitCode}`,
+      parsed: null,
+    };
+  }
+
+  const { exitCode, stdout, stderr } = result;
+  const outcome = classifyOutput({ exitCode, stdout, stderr, now: new Date() });
+  const parsed = parseResult(stdout);
+  const cost = typeof parsed?.total_cost_usd === "number" ? parsed.total_cost_usd : "?";
+  const turns = typeof parsed?.num_turns === "number" ? parsed.num_turns : "?";
+  return { outcome, detail: `exit=${exitCode} cost=${cost} turns=${turns}`, parsed };
 }

@@ -1,10 +1,10 @@
 // The three key providers against recorded replies: every outcome, what leaves the PC, and that
 // neither the environment nor a provider's error message gets anywhere.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { anthropicProvider } from "../src/ai/anthropic.js";
-import { googleProvider } from "../src/ai/google.js";
-import { openaiProvider } from "../src/ai/openai.js";
-import { guardedFetch, type ProviderOptions } from "../src/ai/shared.js";
+import { anthropicProvider } from "../src/ai/api/anthropic.js";
+import { googleProvider } from "../src/ai/api/google.js";
+import { guardedFetch, type ProviderOptions } from "../src/ai/api/http.js";
+import { openaiProvider } from "../src/ai/api/openai.js";
 import type { AskInput, AskProvider, AskResult } from "../src/ai/types.js";
 
 const KEY = "sk-test-SECRETSECRET-0123456789abcdef";
@@ -289,10 +289,12 @@ describe.each(CASES)("$name", (c) => {
 });
 
 describe("guardedFetch", () => {
-  it("refuses to send the key anywhere but the company's address", async () => {
-    const send = vi.fn();
-    const guarded = guardedFetch("https://api.openai.com", ["authorization", KEY], send);
-    await expect(guarded("https://eu.evil.invalid/v1/responses")).rejects.toThrow(/address/);
+  it("blocks a wrong origin before the transport sees the prompt or key", async () => {
+    const send = vi.fn<typeof fetch>();
+    const request = guardedFetch("https://api.openai.com", ["authorization", KEY], send);
+    await expect(
+      request("https://other.invalid/", { method: "POST", body: "PROMPT-TEXT" }),
+    ).rejects.toThrow("Unexpected address for the key.");
     expect(send).not.toHaveBeenCalled();
   });
 });

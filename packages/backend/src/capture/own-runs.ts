@@ -2,7 +2,7 @@
 // it is never captured or summarized, or summaries would loop. The user's own work elsewhere in
 // the data folder is a session like any other.
 import { join } from "node:path";
-import { aiRunDir } from "../ai/claude-code.js";
+import { aiRunDir } from "../ai/run-dir.js";
 import { folderContains, normalizeFolder } from "../db/folders.js";
 
 /** True when `cwd` is one of those folders or inside one. Case-insensitive on Windows. */

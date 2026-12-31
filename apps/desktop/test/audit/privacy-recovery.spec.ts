@@ -31,9 +31,10 @@ test("cancelling a provider change keeps keys out of logs and preserves local mo
     run = await launch({ box });
     const section = await openSection(run, "AI");
     const provider = section.getByRole("combobox", { name: "Provider" });
-    await expect(provider).toHaveValue("claude-code");
+    await expect(provider).toHaveValue("Anthropic");
     await expect(section.getByRole("switch", { name: "Automatic sorting" })).toBeDisabled();
-    await provider.selectOption("openai");
+    await provider.selectOption("OpenAI");
+    await section.getByRole("combobox", { name: "Access" }).selectOption("api");
     const key = section.getByLabel("API key", { exact: true });
     await expect(key).toHaveAttribute("type", "password");
     await expect(key).toHaveAttribute("autocomplete", "off");
@@ -43,8 +44,9 @@ test("cancelling a provider change keeps keys out of logs and preserves local mo
       "true",
     );
     await section.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(provider).toHaveValue("claude-code");
-    await provider.selectOption("openai");
+    await expect(provider).toHaveValue("Anthropic");
+    await provider.selectOption("OpenAI");
+    await section.getByRole("combobox", { name: "Access" }).selectOption("api");
     await expect(key).toHaveValue("");
     await section.getByRole("button", { name: "Cancel", exact: true }).click();
     const limit = section.getByRole("spinbutton", { name: "Daily limit" });
@@ -68,7 +70,7 @@ test("cancelling a provider change keeps keys out of logs and preserves local mo
     run = await launch({ box });
     const reopened = await openSection(run, "AI");
     await expect(reopened.getByRole("spinbutton", { name: "Daily limit" })).toHaveValue("37");
-    await expect(reopened.getByRole("combobox", { name: "Provider" })).toHaveValue("claude-code");
+    await expect(reopened.getByRole("combobox", { name: "Provider" })).toHaveValue("Anthropic");
     await expect(reopened.getByRole("switch", { name: "Automatic sorting" })).toBeDisabled();
   } finally {
     await run?.close();

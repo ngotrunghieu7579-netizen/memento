@@ -1,6 +1,7 @@
 // Session operations. Shared by the MCP server and the app's back-end host.
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import { isKeyProvider, PROVIDER_NAME } from "../ai/providers.js";
 import { findClaudePath } from "../claude-paths.js";
 import { readConfig } from "../config.js";
 import { briefingsOf } from "../db/briefing-record.js";
@@ -41,8 +42,8 @@ const NOT_ASKED =
 const SUMMARY_QUEUED = "A summary is being written in the background.";
 const SUMMARY_PAUSED =
   "A summary is queued, but summaries are paused in Memento's settings, so none is being written now. Read the transcript instead.";
-const SUMMARY_BLOCKED =
-  "A summary is queued, but Claude Code can't write it right now (signed out, at its usage limit or not answering). Memento tries again later; read the transcript instead.";
+const subscriptionBlocked = (name: string) =>
+  `A summary is queued, but ${name} can't write it right now (signed out, at its usage limit or not answering). Memento tries again later. Read the transcript instead.`;
 const SUMMARY_BLOCKED_KEY =
   "A summary is queued, but the chosen AI can't write it right now (no key, no credit, at its limit or not answering). Memento tries again later; read the transcript instead.";
 const SUMMARY_NO_CLAUDE =
@@ -56,7 +57,10 @@ function queuedNote(store: Store): string {
   if (summariesPaused(store.db)) return SUMMARY_PAUSED;
   const { ai, summarizer } = readConfig(store.dataDir);
   const claude = ai.provider === "claude-code";
-  if (claudeNotReadyUntil(store.db)) return claude ? SUMMARY_BLOCKED : SUMMARY_BLOCKED_KEY;
+  if (claudeNotReadyUntil(store.db))
+    return isKeyProvider(ai.provider)
+      ? SUMMARY_BLOCKED_KEY
+      : subscriptionBlocked(PROVIDER_NAME[ai.provider]);
   try {
     if (claude && !findClaudePath(process.env, summarizer)) return SUMMARY_NO_CLAUDE;
   } catch {

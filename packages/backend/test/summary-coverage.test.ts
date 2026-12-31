@@ -1,8 +1,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { aiRunDir } from "../src/ai/claude-code.js";
+import { aiRunDir } from "../src/ai/run-dir.js";
 import { captureHandler, captureSession } from "../src/capture/capture.js";
+import { isOwnRun } from "../src/capture/own-runs.js";
 import { sweep } from "../src/capture/sweep.js";
 import { getMeta, setMeta } from "../src/db/meta.js";
 import { type Store, writeTx } from "../src/db/open.js";
@@ -201,6 +202,15 @@ describe("a source file that is gone (b)", () => {
 });
 
 describe("Memento's own runs (c)", () => {
+  it("skips nested internal runs and keeps adjacent user folders", () => {
+    const dir = freshDataDir();
+    expect(aiRunDir(dir)).toBe(join(dir, "ai"));
+    for (const root of ["ai", "summarizer", "skill-review"]) {
+      expect(isOwnRun(join(dir, root, "nested"), dir)).toBe(true);
+    }
+    expect(isOwnRun(join(dir, "ai-notes"), dir)).toBe(false);
+  });
+
   it("are never captured or summarized; other work in the data folder is", async () => {
     const s = setup();
     const projectsDir = freshDataDir();

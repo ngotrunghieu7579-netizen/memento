@@ -22,7 +22,8 @@ import type {
 import type { SortBatch } from "../sorting/batches.js";
 import type { SummaryCoverage } from "../summarize/coverage.js";
 
-export type { NotReady, Provider } from "../ai/types.js";
+export type { KeyProvider, Provider } from "../ai/providers.js";
+export type { NotReady } from "../ai/types.js";
 export type { AiSettings, AiTest } from "../ops-app-only/ai.js";
 export type { SortBatch } from "../sorting/batches.js";
 export type { SummaryCoverage } from "../summarize/coverage.js";

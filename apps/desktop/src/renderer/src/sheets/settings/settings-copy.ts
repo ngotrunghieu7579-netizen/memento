@@ -1,7 +1,7 @@
 // Every sentence the Settings pages say, in one place. Plain, sentence case, no file names, paths,
 // commands or settings-file keys: where something lives is a button ("Open data folder"), not text.
 // Failures come from the back end as sentences of their own and are shown as they are.
-import type { AiSettings, NotReady, Provider } from "@kepler/backend/protocol";
+import type { AiSettings, NotReady } from "@kepler/backend/protocol";
 import { ACTION_LABELS } from "../../data/connect-copy";
 import { currentPlatform, platformWords } from "../../data/platform";
 
@@ -9,13 +9,10 @@ import { currentPlatform, platformWords } from "../../data/platform";
 // why a control is off. Longer explanation is a tooltip (`hint`), never a paragraph on the page.
 const W = platformWords();
 
-/** Whose servers each provider sends text to. */
-export const COMPANY: Record<Provider, string> = {
-  "claude-code": "Anthropic",
-  anthropic: "Anthropic",
-  openai: "OpenAI",
-  google: "Google",
-};
+/** Whose servers receive text for the active connection. */
+export function aiCompany(ai: AiSettings): string {
+  return ai.providers.find((p) => p.id === ai.provider)?.company ?? "the AI you chose";
+}
 
 /** The chosen provider and model as a person reads them: "OpenAI (GPT-6 Luna)". */
 export function aiName(ai: AiSettings): string {
@@ -46,13 +43,20 @@ export const aiProblem = (why: NotReady, name: string, until?: string) =>
 /** Who writes a batch of summaries and how it is paid, before it is queued. */
 export function summarizeNote(ai: AiSettings | undefined): string {
   if (!ai) return "They are written one at a time in the background with the chosen AI.";
-  const paid = ai.provider === "claude-code" ? "on your Claude plan" : "billed to your key";
+  const route = ai.providers.find((p) => p.id === ai.provider);
+  const paid =
+    route?.access === "subscription"
+      ? "using your subscription quota"
+      : "using API credits billed to your key";
   return `${aiName(ai)} writes them one at a time in the background, ${paid}.`;
 }
 
 export const AI_COPY = {
   intro: "Writes session summaries, checks memories for conflicts, sorts them and checks skills.",
-  plan: "Uses your Claude plan. No key needed.",
+  plan: "Uses your Claude subscription quota. Install Claude Code and sign in with your Claude plan.",
+  chooseAccess: (current: string) => `${current} is still in use.`,
+  upkeepReset:
+    "Switching connections turns off conflict checks and sorting until you turn them on again.",
   price: ([input, output]: readonly [number, number]) =>
     `$${input.toFixed(2)} in, $${output.toFixed(2)} out per million tokens`,
   keySaved: () =>

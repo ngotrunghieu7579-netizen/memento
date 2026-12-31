@@ -2,7 +2,7 @@
 // file, never the database, never an error or a log. Environment keys are not looked at.
 import { createRequire } from "node:module";
 import { KeplerError } from "../errors.js";
-import { type KeyProvider, PROVIDER_NAME } from "./types.js";
+import { type KeyProvider, PROVIDER_NAME } from "./providers.js";
 
 const SERVICE = "Memento";
 
